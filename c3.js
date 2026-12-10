@@ -1,0 +1,616 @@
+/* Chloe 3 chart: candles, instrument browser with favourites, drawing tools, indicators and replay.
+   Uses the open-source lightweight-charts library (served from /vendor/lwc.js). */
+(function () {
+  "use strict";
+  const LW = window.LightweightCharts;
+  const el = id => document.getElementById(id);
+  const OFF = -new Date().getTimezoneOffset() * 60;           // show candle times in the phone's own time zone
+  const TFS = [["1m", "1m"], ["5m", "5m"], ["15m", "15m"], ["30m", "30m"], ["1h", "1h"], ["4h", "4h"], ["1d", "1D"], ["1w", "1W"]];
+  const TFSEC = { "1m": 60, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "4h": 14400, "1d": 86400, "1w": 604800 };
+  const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } };
+  const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+  const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim() || "#888";
+
+  const S = {
+    sym: lsGet("c3.sym", "GC=F"), name: "", tf: lsGet("c3.tf", "1h"), data: null, cs: [],
+    ind: lsGet("c3.ind", { vol: true, ema20: false, ema50: false, ema200: false, sma20: false, bb: false, vwap: false, rsi: false, macd: false }),
+    fav: lsGet("c3.fav", [{ sym: "GC=F", name: "Gold futures" }, { sym: "BTC-USD", name: "Bitcoin" }, { sym: "^NDX", name: "Nasdaq 100" }]),
+    tool: "cursor", magnet: lsGet("c3.magnet", true), draws: [], sel: null, ephemeral: [],
+    replay: { on: false, i: 0, playing: false, speed: 1000, timer: null, trade: null, done: [], slAtr: 1, tpAtr: 2 },
+    chart: null, candle: null, series: [], shown: [], timer: null, ready: false, loading: false, dirty: true, sig: "", ai: [],
+  };
+  let ctx = null, cv = null, wrap = null;
+  const api = (p, o) => window.api ? window.api(p, o) : fetch(p, o).then(r => r.json());
+
+  /* ---------- data ---------- */
+  const key = () => S.sym + "|" + S.tf;
+  function visibleCs() { return S.replay.on ? S.cs.slice(0, S.replay.i + 1) : S.cs; }
+  function toBars(cs) { return cs.map(c => ({ time: c[0] + OFF, open: c[1], high: c[2], low: c[3], close: c[4] })); }
+  function precisionOf(p) { return p < 2 ? 5 : p < 100 ? 3 : 2; }
+
+  function sma(cs, n) { const o = []; let s = 0; for (let i = 0; i < cs.length; i++) { s += cs[i][4]; if (i >= n) s -= cs[i - n][4]; if (i >= n - 1) o.push({ time: cs[i][0] + OFF, value: s / n }); } return o; }
+  function ema(cs, n) { const o = [], k = 2 / (n + 1); let e = null; for (let i = 0; i < cs.length; i++) { const c = cs[i][4]; e = e == null ? c : c * k + e * (1 - k); if (i >= n - 1) o.push({ time: cs[i][0] + OFF, value: e }); } return o; }
+  function emaVals(arr, n) { const k = 2 / (n + 1); let e = null; return arr.map(v => (e = e == null ? v : v * k + e * (1 - k))); }
+  function rsi(cs, n) {
+    const o = []; let g = 0, l = 0;
+    for (let i = 1; i < cs.length; i++) {
+      const d = cs[i][4] - cs[i - 1][4], up = Math.max(d, 0), dn = Math.max(-d, 0);
+      if (i <= n) { g += up; l += dn; if (i === n) { g /= n; l /= n; o.push({ time: cs[i][0] + OFF, value: l === 0 ? 100 : 100 - 100 / (1 + g / l) }); } }
+      else { g = (g * (n - 1) + up) / n; l = (l * (n - 1) + dn) / n; o.push({ time: cs[i][0] + OFF, value: l === 0 ? 100 : 100 - 100 / (1 + g / l) }); }
+    }
+    return o;
+  }
+  function bb(cs, n, k) {
+    const up = [], mid = [], lo = [];
+    for (let i = n - 1; i < cs.length; i++) {
+      let s = 0; for (let j = i - n + 1; j <= i; j++) s += cs[j][4]; const m = s / n; let v = 0; for (let j = i - n + 1; j <= i; j++) v += (cs[j][4] - m) ** 2; const sd = Math.sqrt(v / n), t = cs[i][0] + OFF;
+      up.push({ time: t, value: m + k * sd }); mid.push({ time: t, value: m }); lo.push({ time: t, value: m - k * sd });
+    }
+    return { up, mid, lo };
+  }
+  function vwap(cs) {
+    const o = []; let pv = 0, vv = 0, day = -1;
+    for (const c of cs) { const d = Math.floor((c[0] + OFF) / 86400); if (d !== day) { day = d; pv = 0; vv = 0; } const v = c[5] || 0; if (!v) continue; pv += (c[2] + c[3] + c[4]) / 3 * v; vv += v; o.push({ time: c[0] + OFF, value: pv / vv }); }
+    return o;
+  }
+  function macd(cs) {
+    const cl = cs.map(c => c[4]), e12 = emaVals(cl, 12), e26 = emaVals(cl, 26), m = e12.map((v, i) => v - e26[i]), sg = emaVals(m, 9);
+    const line = [], sig = [], hist = [];
+    for (let i = 33; i < cs.length; i++) { const t = cs[i][0] + OFF; line.push({ time: t, value: m[i] }); sig.push({ time: t, value: sg[i] }); const h = m[i] - sg[i]; hist.push({ time: t, value: h, color: h >= 0 ? css("--buy") : css("--sell") }); }
+    return { line, sig, hist };
+  }
+  function atrAt(cs, i, n) { n = n || 14; let s = 0, c = 0; for (let j = Math.max(1, i - n + 1); j <= i; j++) { const a = cs[j], p = cs[j - 1]; s += Math.max(a[2] - a[3], Math.abs(a[2] - p[4]), Math.abs(a[3] - p[4])); c++; } return c ? s / c : 0; }
+
+  /* ---------- chart ---------- */
+  function destroyChart() { if (S.chart) { try { S.chart.remove(); } catch {} } S.chart = null; S.candle = null; S.series = []; }
+  function buildChart() {
+    const box = el("c3Chart"); if (!box || !LW) return;
+    let range = null; try { range = S.chart && S.chart.timeScale().getVisibleLogicalRange(); } catch {}
+    destroyChart();
+    const fg = css("--fg"), line = css("--line"), bg = css("--bg"), muted = css("--muted");
+    const chart = LW.createChart(box, {
+      autoSize: true,
+      layout: { background: { type: "solid", color: bg }, textColor: muted, fontFamily: "ui-monospace, Menlo, monospace", fontSize: 11, panes: { separatorColor: line } },
+      grid: { vertLines: { color: line + "55" }, horzLines: { color: line + "55" } },
+      crosshair: { mode: LW.CrosshairMode.Normal },
+      rightPriceScale: { borderColor: line, scaleMargins: { top: 0.08, bottom: S.ind.vol ? 0.2 : 0.08 } },
+      timeScale: { borderColor: line, timeVisible: true, secondsVisible: false, rightOffset: 8, barSpacing: 8, minBarSpacing: 0.5 },
+      handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true },
+      handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: true },
+      localization: { locale: "en" },
+    });
+    S.chart = chart;
+    const last = S.cs.length ? S.cs[S.cs.length - 1][4] : 1;
+    S.candle = chart.addSeries(LW.CandlestickSeries, { upColor: css("--buy"), downColor: css("--sell"), borderUpColor: css("--buy"), borderDownColor: css("--sell"), wickUpColor: css("--buy"), wickDownColor: css("--sell"), priceFormat: { type: "price", precision: precisionOf(last), minMove: Math.pow(10, -precisionOf(last)) } });
+    S.panes = 1; fillSeries();
+    if (range) try { chart.timeScale().setVisibleLogicalRange(range); } catch {}
+    chart.timeScale().subscribeVisibleLogicalRangeChange(() => { S.dirty = true; });
+    chart.subscribeCrosshairMove(p => crossInfo(p));
+    S.dirty = true;
+  }
+  function addLine(cs, color, width, pane, extra) {
+    const s = S.chart.addSeries(LW.LineSeries, Object.assign({ color, lineWidth: width || 1, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false }, extra || {}), pane || 0);
+    S.series.push(s); s.setData(cs); return s;
+  }
+  function fillSeries() {
+    const cs = visibleCs(); if (!S.chart) return;
+    S.candle.setData(toBars(cs));
+    // remove old indicator series then rebuild them
+    S.series.forEach(s => { try { S.chart.removeSeries(s); } catch {} }); S.series = [];
+    const I = S.ind, acc = css("--accent");
+    if (I.vol && cs.some(c => c[5])) {
+      const v = S.chart.addSeries(LW.HistogramSeries, { priceFormat: { type: "volume" }, priceScaleId: "vol", lastValueVisible: false, priceLineVisible: false }, 0);
+      v.priceScale().applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+      v.setData(cs.map(c => ({ time: c[0] + OFF, value: c[5] || 0, color: (c[4] >= c[1] ? css("--buy") : css("--sell")) + "55" }))); S.series.push(v);
+    }
+    if (I.sma20) addLine(sma(cs, 20), "#e0b341", 1);
+    if (I.ema20) addLine(ema(cs, 20), "#4cb7ff", 1);
+    if (I.ema50) addLine(ema(cs, 50), "#c07bff", 1);
+    if (I.ema200) addLine(ema(cs, 200), "#ff8a4c", 2);
+    if (I.bb) { const b = bb(cs, 20, 2); addLine(b.up, "#7d8fa5", 1); addLine(b.lo, "#7d8fa5", 1); addLine(b.mid, "#7d8fa5", 1, 0, { lineStyle: LW.LineStyle.Dashed }); }
+    if (I.vwap) addLine(vwap(cs), "#ffd166", 2);
+    let pane = 1;
+    if (I.rsi) {
+      const r = addLine(rsi(cs, 14), "#b388ff", 1.5, pane, { lastValueVisible: true });
+      r.createPriceLine({ price: 70, color: css("--muted"), lineWidth: 1, lineStyle: LW.LineStyle.Dotted, axisLabelVisible: false });
+      r.createPriceLine({ price: 30, color: css("--muted"), lineWidth: 1, lineStyle: LW.LineStyle.Dotted, axisLabelVisible: false }); pane++;
+    }
+    if (I.macd) {
+      const m = macd(cs);
+      const h = S.chart.addSeries(LW.HistogramSeries, { lastValueVisible: false, priceLineVisible: false }, pane); h.setData(m.hist); S.series.push(h);
+      addLine(m.line, "#4cb7ff", 1.5, pane); addLine(m.sig, "#ff8a4c", 1.5, pane); pane++;
+    }
+    try { const ps = S.chart.panes(); ps.forEach((p, i) => p.setStretchFactor(i === 0 ? 3 : 1)); } catch {}
+    S.dirty = true;
+  }
+  function crossInfo(p) {
+    const box = el("c3Ohlc"); if (!box) return;
+    let c = null;
+    if (p && p.time) { const t = p.time - OFF, cs = visibleCs(); const i = findIdx(cs, t); if (i >= 0) c = cs[i]; }
+    if (!c) { const cs = visibleCs(); c = cs[cs.length - 1]; }
+    if (!c) { box.textContent = ""; return; }
+    const d = precisionOf(c[4]), up = c[4] >= c[1];
+    box.innerHTML = `<span>O ${c[1].toFixed(d)}</span> <span>H ${c[2].toFixed(d)}</span> <span>L ${c[3].toFixed(d)}</span> <span style="color:var(--${up ? "buy" : "sell"})">C ${c[4].toFixed(d)}</span>`;
+  }
+  function findIdx(cs, t) { let lo = 0, hi = cs.length - 1, r = -1; while (lo <= hi) { const m = (lo + hi) >> 1; if (cs[m][0] <= t) { r = m; lo = m + 1; } else hi = m - 1; } return r; }
+
+  /* ---------- time and price <-> screen ---------- */
+  function xOf(t) {            // real time in seconds -> x pixel, also for times in the future or between bars
+    const cs = visibleCs(), n = cs.length; if (!S.chart || !n) return null;
+    const ts = S.chart.timeScale(), step = TFSEC[S.tf] || 60; let L;
+    const i = findIdx(cs, t);
+    if (i < 0) L = (t - cs[0][0]) / step;
+    else if (i >= n - 1) L = n - 1 + (t - cs[n - 1][0]) / step;
+    else L = i + (t - cs[i][0]) / (cs[i + 1][0] - cs[i][0]);
+    const x = ts.logicalToCoordinate(L); return x == null ? null : x;
+  }
+  function tOf(x) {
+    const cs = visibleCs(), n = cs.length; if (!S.chart || !n) return null;
+    const L = S.chart.timeScale().coordinateToLogical(x); if (L == null) return null; const step = TFSEC[S.tf] || 60;
+    if (L <= 0) return cs[0][0] + L * step;
+    if (L >= n - 1) return cs[n - 1][0] + (L - (n - 1)) * step;
+    const i = Math.floor(L); return cs[i][0] + (L - i) * (cs[i + 1][0] - cs[i][0]);
+  }
+  const yOf = p => (S.candle ? S.candle.priceToCoordinate(p) : null);
+  const pOf = y => (S.candle ? S.candle.coordinateToPrice(y) : null);
+
+  /* ---------- drawings ---------- */
+  const COLORS = { trend: "#4cb7ff", ray: "#4cb7ff", hline: "#ffd166", rect: "#b388ff", fib: "#ffb84c", text: "#ffffff" };
+  const FIB = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
+  const uid = () => Math.random().toString(36).slice(2, 9);
+  function saveDraws() { lsSet("c3.draw." + S.sym, S.draws.filter(d => !d.ai && !d.live)); }
+  function loadDraws() { S.draws = lsGet("c3.draw." + S.sym, []); S.sel = null; }
+  const allDraws = () => S.draws.concat(S.ai.filter(d => d.sym === S.sym), S.ephemeral);
+
+  function geom(d) {                 // screen points for a drawing
+    const W = cv.width / (window.devicePixelRatio || 1);
+    const pt = q => { const x = xOf(q.t), y = yOf(q.p); return x == null || y == null ? null : { x, y }; };
+    if (d.type === "hline") { const y = yOf(d.pts[0].p); return y == null ? null : { y, x1: 0, x2: W }; }
+    if (d.type === "long" || d.type === "short") {
+      const e = pt({ t: d.pts[0].t, p: d.pts[0].p }), xr = xOf(d.pts[0].t + d.w), ys = yOf(d.sl), yt = yOf(d.tp);
+      if (!e || xr == null || ys == null || yt == null) return null; return { x1: e.x, x2: xr, ye: e.y, ys, yt };
+    }
+    const a = pt(d.pts[0]); if (!a) return null; if (d.type === "text") return { a };
+    const b = pt(d.pts[1]); if (!b) return null; return { a, b };
+  }
+  function drawAll() {
+    if (!cv) return; const dpr = window.devicePixelRatio || 1, W = cv.width / dpr, H = cv.height / dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
+    if (!S.chart || !S.candle) return;
+    const plotW = S.chart.timeScale().width();
+    ctx.save(); ctx.beginPath(); ctx.rect(0, 0, plotW, H); ctx.clip();
+    for (const d of allDraws()) drawOne(d, plotW, d === S.sel);
+    ctx.restore();
+    if (S.pending) drawPending(plotW);
+  }
+  function label(txt, x, y, color, align) { ctx.font = "11px ui-monospace, Menlo, monospace"; ctx.textAlign = align || "left"; ctx.textBaseline = "middle"; const w = ctx.measureText(txt).width + 8; const lx = align === "right" ? x - w : x; ctx.fillStyle = css("--bg") + "cc"; ctx.fillRect(lx, y - 8, w, 16); ctx.fillStyle = color; ctx.fillText(txt, align === "right" ? x - 4 : x + 4, y); }
+  function drawOne(d, plotW, sel) {
+    const g = geom(d); if (!g) return; const col = d.color || COLORS[d.type] || "#4cb7ff"; ctx.lineWidth = sel ? 2.5 : 1.6; ctx.strokeStyle = col; ctx.fillStyle = col; ctx.setLineDash(d.dash ? [6, 4] : []);
+    if (d.type === "trend" || d.type === "ray") {
+      let { a, b } = g; if (d.type === "ray") { const dx = b.x - a.x, dy = b.y - a.y; if (Math.abs(dx) > 0.01) { const k = (plotW + 50 - a.x) / dx; b = { x: a.x + dx * k, y: a.y + dy * k }; } }
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); if (d.label) label(d.label, a.x + 4, a.y - 12, col);
+    } else if (d.type === "hline") {
+      ctx.beginPath(); ctx.moveTo(0, g.y); ctx.lineTo(plotW, g.y); ctx.stroke();
+      label((d.label ? d.label + " " : "") + d.pts[0].p.toFixed(precisionOf(d.pts[0].p)), plotW, g.y - 9, col, "right");
+    } else if (d.type === "rect") {
+      const x = Math.min(g.a.x, g.b.x), y = Math.min(g.a.y, g.b.y), w = Math.abs(g.a.x - g.b.x), h = Math.abs(g.a.y - g.b.y);
+      ctx.globalAlpha = 0.16; ctx.fillRect(x, y, w, h); ctx.globalAlpha = 1; ctx.strokeRect(x, y, w, h); if (d.label) label(d.label, x + 2, y + 10, col);
+    } else if (d.type === "fib") {
+      const p1 = d.pts[0].p, p2 = d.pts[1].p, xs = Math.min(g.a.x, g.b.x), xe = plotW;
+      let prevY = null;
+      FIB.forEach((l, i) => {
+        const p = p2 - (p2 - p1) * l, y = yOf(p); if (y == null) return;
+        if (prevY != null) { ctx.globalAlpha = i % 2 ? 0.07 : 0.13; ctx.fillRect(xs, Math.min(y, prevY), xe - xs, Math.abs(y - prevY)); ctx.globalAlpha = 1; }
+        prevY = y; ctx.beginPath(); ctx.moveTo(xs, y); ctx.lineTo(xe, y); ctx.lineWidth = 1; ctx.stroke(); label(`${l} (${p.toFixed(precisionOf(p))})`, xs, y - 8, col);
+      });
+      ctx.lineWidth = 1; ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.moveTo(g.a.x, g.a.y); ctx.lineTo(g.b.x, g.b.y); ctx.stroke();
+    } else if (d.type === "text") {
+      label(d.text || "Text", g.a.x, g.a.y, col);
+    } else if (d.type === "long" || d.type === "short") {
+      const x = g.x1, w = g.x2 - g.x1, buy = d.type === "long", e = d.pts[0].p, reward = Math.abs(d.tp - e), risk = Math.abs(e - d.sl), rr = risk > 0 ? reward / risk : 0;
+      ctx.globalAlpha = 0.22; ctx.fillStyle = css("--buy"); ctx.fillRect(x, Math.min(g.ye, g.yt), w, Math.abs(g.yt - g.ye)); ctx.fillStyle = css("--sell"); ctx.fillRect(x, Math.min(g.ye, g.ys), w, Math.abs(g.ys - g.ye)); ctx.globalAlpha = 1;
+      ctx.setLineDash([]); ctx.strokeStyle = css("--fg"); ctx.lineWidth = 1.2; ctx.beginPath(); ctx.moveTo(x, g.ye); ctx.lineTo(x + w, g.ye); ctx.stroke();
+      const pr = precisionOf(e), pc = v => ((v - e) / e * 100 * (buy ? 1 : -1)).toFixed(2) + "%";
+      label(`${buy ? "Buy" : "Sell"} ${e.toFixed(pr)}  RR ${rr.toFixed(2)}`, x, g.ye, css("--fg"));
+      label(`TP ${d.tp.toFixed(pr)} (${pc(d.tp)})`, x, g.yt + (d.tp > e ? -9 : 9), css("--buy"));
+      label(`SL ${d.sl.toFixed(pr)} (${pc(d.sl)})`, x, g.ys + (d.sl > e ? -9 : 9), css("--sell"));
+      if (d.res) label(d.res, x + w, g.ye, css("--fg"), "right");
+    }
+    ctx.setLineDash([]);
+    if (sel) for (const h of handles(d)) { ctx.beginPath(); ctx.arc(h.x, h.y, 7, 0, 7); ctx.fillStyle = css("--bg"); ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = css("--accent"); ctx.stroke(); }
+  }
+  function handles(d) {
+    const g = geom(d); if (!g) return [];
+    if (d.type === "trend" || d.type === "ray" || d.type === "rect" || d.type === "fib") return [{ k: "a", x: g.a.x, y: g.a.y }, { k: "b", x: g.b.x, y: g.b.y }];
+    if (d.type === "hline") return [{ k: "m", x: 24, y: g.y }];
+    if (d.type === "text") return [{ k: "a", x: g.a.x, y: g.a.y }];
+    if (d.type === "long" || d.type === "short") { const mx = (g.x1 + g.x2) / 2; return [{ k: "e", x: g.x1, y: g.ye }, { k: "sl", x: mx, y: g.ys }, { k: "tp", x: mx, y: g.yt }, { k: "w", x: g.x2, y: g.ye }]; }
+    return [];
+  }
+  function segDist(px, py, a, b) { const dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy; let t = l2 ? ((px - a.x) * dx + (py - a.y) * dy) / l2 : 0; t = Math.max(0, Math.min(1, t)); return Math.hypot(px - (a.x + t * dx), py - (a.y + t * dy)); }
+  function hit(d, x, y) {
+    const g = geom(d); if (!g) return false; const W = cv.width / (window.devicePixelRatio || 1);
+    if (d.type === "hline") return Math.abs(y - g.y) < 14;
+    if (d.type === "trend") return segDist(x, y, g.a, g.b) < 14;
+    if (d.type === "ray") { const dx = g.b.x - g.a.x, dy = g.b.y - g.a.y; if (Math.abs(dx) < 0.01) return segDist(x, y, g.a, g.b) < 14; const k = (W + 50 - g.a.x) / dx; return segDist(x, y, g.a, { x: g.a.x + dx * k, y: g.a.y + dy * k }) < 14; }
+    if (d.type === "rect") { const x1 = Math.min(g.a.x, g.b.x), x2 = Math.max(g.a.x, g.b.x), y1 = Math.min(g.a.y, g.b.y), y2 = Math.max(g.a.y, g.b.y); return x >= x1 - 8 && x <= x2 + 8 && y >= y1 - 8 && y <= y2 + 8; }
+    if (d.type === "fib") { const x1 = Math.min(g.a.x, g.b.x); return x >= x1 - 8 && FIB.some(l => { const yy = yOf(d.pts[1].p - (d.pts[1].p - d.pts[0].p) * l); return yy != null && Math.abs(y - yy) < 12; }); }
+    if (d.type === "text") return Math.abs(x - g.a.x) < 60 && Math.abs(y - g.a.y) < 16;
+    if (d.type === "long" || d.type === "short") return x >= g.x1 - 8 && x <= g.x2 + 8 && y >= Math.min(g.ys, g.yt, g.ye) - 8 && y <= Math.max(g.ys, g.yt, g.ye) + 8;
+    return false;
+  }
+  function topHit(x, y) { const L = allDraws(); for (let i = L.length - 1; i >= 0; i--) if (hit(L[i], x, y)) return L[i]; return null; }
+
+  /* pointer handling for drawing and editing */
+  function pointerPos(e) { const r = wrap.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+  function snap(pos) {       // magnet: stick to the open, high, low or close of the nearest candle
+    let t = tOf(pos.x), p = pOf(pos.y); if (t == null || p == null) return null;
+    if (S.magnet) { const cs = visibleCs(), i = findIdx(cs, t); if (i >= 0) { const j = (i + 1 < cs.length && Math.abs(cs[i + 1][0] - t) < Math.abs(t - cs[i][0])) ? i + 1 : i, c = cs[j]; let best = null, bd = 18; for (const v of [c[1], c[2], c[3], c[4]]) { const y = yOf(v); if (y != null && Math.abs(y - pos.y) < bd) { bd = Math.abs(y - pos.y); best = v; } } if (best != null) { p = best; t = c[0]; } } }
+    return { t, p };
+  }
+  let drag = null;
+  function onDown(e) {
+    const pos = pointerPos(e);
+    if (S.tool !== "cursor") { e.preventDefault(); cv.setPointerCapture(e.pointerId); startDraw(pos); return; }
+    if (S.sel) {
+      const hs = handles(S.sel); let h = null; for (const q of hs) if (Math.hypot(q.x - pos.x, q.y - pos.y) < 22) { h = q; break; }
+      if (h) { e.preventDefault(); cv.setPointerCapture(e.pointerId); drag = { k: h.k, d: S.sel, start: pos, orig: JSON.parse(JSON.stringify(S.sel)) }; return; }
+      if (hit(S.sel, pos.x, pos.y)) { e.preventDefault(); cv.setPointerCapture(e.pointerId); drag = { k: "move", d: S.sel, start: pos, orig: JSON.parse(JSON.stringify(S.sel)) }; return; }
+      S.sel = null; syncPointer(); S.dirty = true; updateSelUi();
+    }
+  }
+  function onMove(e) {
+    const pos = pointerPos(e);
+    if (S.pending && S.tool !== "cursor") { moveDraw(pos); return; }
+    if (!drag) return; e.preventDefault();
+    const d = drag.d, o = drag.orig, dx = pos.x - drag.start.x, dy = pos.y - drag.start.y;
+    const tp = (q, x, y) => { const t = tOf(xOf(q.t) + x), p = pOf(yOf(q.p) + y); return t == null || p == null ? q : { t, p }; };
+    if (drag.k === "move") {
+      if (d.type === "hline") { const p = pOf(yOf(o.pts[0].p) + dy); if (p != null) d.pts[0].p = p; }
+      else if (d.type === "long" || d.type === "short") { const e0 = tp(o.pts[0], dx, dy); d.pts[0] = e0; const dp = e0.p - o.pts[0].p; d.sl = o.sl + dp; d.tp = o.tp + dp; }
+      else d.pts = o.pts.map(q => tp(q, dx, dy));
+    } else if (drag.k === "a") { const s = snap(pos); if (s) d.pts[0] = s; }
+    else if (drag.k === "b") { const s = snap(pos); if (s) d.pts[1] = s; }
+    else if (drag.k === "m") { const p = pOf(pos.y); if (p != null) d.pts[0].p = p; }
+    else if (drag.k === "e") { const t = tOf(pos.x); if (t != null) { const tail = o.pts[0].t + o.w; d.pts[0].t = t; d.w = Math.max(TFSEC[S.tf] * 2, tail - t); } }
+    else if (drag.k === "sl") { const p = pOf(pos.y); if (p != null) d.sl = p; }
+    else if (drag.k === "tp") { const p = pOf(pos.y); if (p != null) d.tp = p; }
+    else if (drag.k === "w") { const t = tOf(pos.x); if (t != null) d.w = Math.max(TFSEC[S.tf] * 2, t - d.pts[0].t); }
+    S.dirty = true;
+  }
+  function onUp(e) {
+    if (S.pending && S.tool !== "cursor") { endDraw(pointerPos(e)); return; }
+    if (drag) { drag = null; saveDraws(); S.dirty = true; }
+  }
+  /* creating */
+  const ONE_TAP = { hline: 1, text: 1, long: 1, short: 1 };
+  function startDraw(pos) {
+    const s = snap(pos); if (!s) return;
+    if (S.pending && S.pending.second) { S.pending.pts[1] = s; commit(S.pending); return; }
+    if (ONE_TAP[S.tool]) { commit(newDrawing(S.tool, [s], s)); return; }
+    S.pending = { type: S.tool, pts: [s, s], down: pos, moved: false, id: uid() }; S.dirty = true;
+  }
+  function moveDraw(pos) { const s = snap(pos); if (!s || !S.pending) return; if (Math.hypot(pos.x - S.pending.down.x, pos.y - S.pending.down.y) > 8) S.pending.moved = true; S.pending.pts[1] = s; S.dirty = true; }
+  function endDraw(pos) {
+    const p = S.pending; if (!p) return; const s = snap(pos);
+    if (p.moved && s) { p.pts[1] = s; commit(p); }
+    else if (!p.second) { p.second = true; S.dirty = true; el("c3Hint").textContent = "Tap where the line ends"; }
+  }
+  function newDrawing(type, pts, s) {
+    const d = { id: uid(), type, pts, color: COLORS[type] };
+    if (type === "text") { const t = window.prompt("Text for the chart", ""); if (!t) return null; d.text = t; }
+    if (type === "long" || type === "short") {
+      const cs = visibleCs(), i = Math.max(1, findIdx(cs, s.t)), a = atrAt(cs, Math.min(i, cs.length - 1)) || s.p * 0.002, buy = type === "long";
+      d.sl = buy ? s.p - a : s.p + a; d.tp = buy ? s.p + 2 * a : s.p - 2 * a; d.w = (TFSEC[S.tf] || 60) * 20;
+    }
+    return d;
+  }
+  function commit(d) {
+    if (!d) { S.pending = null; return; }
+    if (!d.id) d.id = uid(); delete d.second; delete d.moved; delete d.down;
+    S.draws.push(d); S.pending = null; S.sel = d; setTool("cursor"); saveDraws(); syncPointer(); updateSelUi(); S.dirty = true; el("c3Hint").textContent = "";
+  }
+  function drawPending(plotW) { const p = S.pending; if (!p || ONE_TAP[p.type]) return; const d = { type: p.type, pts: p.pts, color: COLORS[p.type] }; ctx.save(); ctx.beginPath(); ctx.rect(0, 0, plotW, cv.height); ctx.clip(); drawOne(d, plotW, false); ctx.restore(); }
+  function onTap(pos) {
+    const d = topHit(pos.x, pos.y);
+    S.sel = d && !d.live ? d : null; syncPointer(); updateSelUi(); S.dirty = true;
+  }
+  function syncPointer() { if (cv) cv.style.pointerEvents = (S.tool !== "cursor" || S.sel) ? "auto" : "none"; }
+  function setTool(t) {
+    S.tool = t; S.pending = null; if (t !== "cursor") S.sel = null; syncPointer();
+    const hints = { trend: "Press and drag, or tap two points", ray: "Press and drag, or tap two points", rect: "Press and drag, or tap two corners", fib: "Press and drag from the swing start to its end", hline: "Tap the price level", text: "Tap where the text goes", long: "Tap the entry price", short: "Tap the entry price" };
+    el("c3Hint").textContent = hints[t] || ""; updateSelUi(); S.dirty = true;
+  }
+  function updateSelUi() { const b = el("c3Del"); if (b) b.disabled = !S.sel; const m = el("c3Mini"); if (m) m.hidden = !(S.sel || S.tool !== "cursor"); }
+
+  function resizeOverlay() {
+    if (!wrap || !cv) return; const r = wrap.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+    const w = Math.round(r.width * dpr), h = Math.round(r.height * dpr);
+    if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; cv.style.width = r.width + "px"; cv.style.height = r.height + "px"; S.dirty = true; }
+  }
+  function loop() {
+    if (!S.running) return;
+    try {
+      resizeOverlay();
+      if (S.chart && S.candle) {
+        const ts = S.chart.timeScale(), sig = [ts.logicalToCoordinate(0), ts.logicalToCoordinate(1), S.candle.priceToCoordinate(100), S.candle.priceToCoordinate(101), cv.width, cv.height, S.cs.length, S.replay.i].join("|");
+        if (sig !== S.sig) { S.sig = sig; S.dirty = true; }
+      }
+      if (S.dirty) { S.dirty = false; drawAll(); }
+    } catch (e) { /* never stop the loop */ }
+    requestAnimationFrame(loop);
+  }
+
+  /* ---------- loading ---------- */
+  async function load(force) {
+    if (S.loading) return; S.loading = true; const k = key(), box = el("c3Status");
+    try {
+      if (!S.data || force !== "quiet") box.textContent = "Loading " + S.sym + "…";
+      const d = await api(`/api/c3/candles?sym=${encodeURIComponent(S.sym)}&tf=${S.tf}`);
+      if (k !== key()) return;
+      const changed = !S.cs.length || d.cs.length !== S.cs.length || (d.cs.length && S.cs.length && (d.cs[d.cs.length - 1][4] !== S.cs[S.cs.length - 1][4] || d.cs[d.cs.length - 1][0] !== S.cs[S.cs.length - 1][0]));
+      S.data = d; S.name = d.name || S.sym; S.cs = d.cs; box.textContent = "";
+      if (!S.chart || force !== "quiet") buildChart(); else if (changed && !S.replay.on) fillSeries();
+      if (force !== "quiet" && !S.keepRange) { try { const n = S.cs.length; S.chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 120), to: n + 10 }); } catch {} }
+      S.keepRange = false; header(); crossInfo(null); S.dirty = true; S.ready = true;
+    } catch (e) { box.textContent = (e && e.message) || "Could not load prices"; if (e && e.locked && window.showUnlock) window.showUnlock(); }
+    finally { S.loading = false; }
+  }
+  function header() {
+    const d = S.data; if (!d) return; el("c3Sym").textContent = S.name; el("c3BarSym").textContent = S.sym.replace(/=F$|-USD$|=X$|^\^/g, ""); el("c3BarTf").textContent = (TFS.find(t => t[0] === S.tf) || [0, S.tf])[1];
+    const p = S.replay.on ? visibleCs()[S.replay.i][4] : d.price, pc = d.prevClose; let ch = "";
+    if (p != null) { const dp = precisionOf(p); el("c3Price").textContent = p.toFixed(dp); if (pc && !S.replay.on) { const df = p - pc, pct = df / pc * 100; ch = (df >= 0 ? "+" : "") + df.toFixed(dp) + " (" + (pct >= 0 ? "+" : "") + pct.toFixed(2) + "%)"; el("c3Price").style.color = df >= 0 ? css("--buy") : css("--sell"); el("c3Chg").textContent = ch; el("c3Chg").style.color = el("c3Price").style.color; } else { el("c3Chg").textContent = S.replay.on ? "replay" : ""; el("c3Price").style.color = ""; } }
+    el("c3Price").style.color = el("c3Price").style.color; const star = el("c3Star"); const on = S.fav.some(f => f.sym === S.sym); star.textContent = on ? "★" : "☆"; star.classList.toggle("on", on);
+  }
+  function setSym(sym, name) {
+    if (sym === S.sym && S.cs.length) { closeSheet(); return; }
+    stopReplay(true); S.sym = sym; S.name = name || sym; lsSet("c3.sym", sym); S.cs = []; S.data = null; S.sel = null; S.pending = null; S.ai = S.ai.filter(d => d.sym === sym); loadDraws(); closeSheet(); renderFavBar(); load(); document.dispatchEvent(new CustomEvent("c3:symbol", { detail: { sym } }));
+  }
+  function setTf(tf) { if (tf === S.tf) return; stopReplay(true); S.tf = tf; lsSet("c3.tf", tf); S.cs = []; S.keepRange = false; renderTfs(); load(); }
+  function renderTfs() { el("c3Tfs").innerHTML = TFS.map(([k, l]) => `<button type="button" class="c3chip${k === S.tf ? " on" : ""}" data-tf="${k}">${l}</button>`).join(""); const b = el("c3BarTf"); if (b) b.textContent = (TFS.find(t => t[0] === S.tf) || [0, S.tf])[1]; }
+
+  /* ---------- favourites and instrument sheet ---------- */
+  async function saveFav() { lsSet("c3.fav", S.fav); try { await api("/api/c3/fav", { method: "PUT", body: JSON.stringify({ fav: S.fav }) }); } catch {} }
+  function toggleFav(sym, name) { const i = S.fav.findIndex(f => f.sym === sym); if (i >= 0) S.fav.splice(i, 1); else S.fav.push({ sym, name: name || sym }); saveFav(); renderFavBar(); header(); if (!el("c3Sheet").hidden) renderList(); }
+  function renderFavBar() { if (window.c3WatchRender) window.c3WatchRender(); }
+  const shortName = f => (f.name || f.sym).replace(/ (futures|Futures)$/, "").slice(0, 14);
+  let catalog = null, cat = "fav", results = null, searchTimer = null;
+  let sheetMode = "pick";
+  async function openSheet(mode) { sheetMode = mode || "pick"; if (sheetMode === "add") cat = cat === "fav" ? "indices" : cat; el("c3Sheet").hidden = false; el("c3Q").value = ""; results = null; if (!catalog) { try { catalog = (await api("/api/c3/catalog")).cats; } catch { catalog = []; } } renderCats(); renderList(); }
+  function closeSheet() { el("c3Sheet").hidden = true; if (window.c3WatchRender) { window.c3WatchRender(); wlLoad(); } }
+  function renderCats() { const all = [{ id: "fav", name: "★ Favourites" }].concat((catalog || []).map(c => ({ id: c.id, name: c.name }))); el("c3Cats").innerHTML = all.map(c => `<button type="button" class="c3chip${c.id === cat ? " on" : ""}" data-cat="${c.id}">${esc(c.name)}</button>`).join(""); }
+  function renderList() {
+    let items = [], note = "";
+    if (results) { items = results; if (!items.length) note = "Nothing found. Try the ticker, for example TSLA, BTC-USD, or ^GSPC."; }
+    else if (cat === "fav") { items = S.fav; if (!items.length) note = "No favourites yet. Tap the star next to an instrument to add it."; }
+    else { const c = (catalog || []).find(x => x.id === cat); items = c ? c.items : []; }
+    el("c3List").innerHTML = (note ? `<p class="note" style="padding:12px 4px">${esc(note)}</p>` : "") + items.map(x => { const on = S.fav.some(f => f.sym === x.sym); return `<div class="c3row" data-sym="${esc(x.sym)}" data-name="${esc(x.name)}"><div class="c3rn"><b>${esc(x.name)}</b><span>${esc(x.sym)}${x.exch ? " · " + esc(x.exch) : ""}${x.type ? " · " + esc(x.type.toLowerCase()) : ""}</span></div><button type="button" class="c3s${on ? " on" : ""}" data-star="1" aria-label="${on ? "Remove from" : "Add to"} favourites">${on ? "★" : "☆"}</button></div>`; }).join("");
+  }
+  async function doSearch(q) { if (!q) { results = null; renderList(); return; } try { results = (await api("/api/c3/search?q=" + encodeURIComponent(q))).results || []; } catch { results = []; } renderList(); }
+
+  /* ---------- indicators sheet ---------- */
+  const INDS = [["vol", "Volume"], ["ema20", "EMA 20"], ["ema50", "EMA 50"], ["ema200", "EMA 200"], ["sma20", "SMA 20"], ["bb", "Bollinger bands"], ["vwap", "VWAP (resets each day)"], ["rsi", "RSI 14"], ["macd", "MACD"]];
+  function renderInds() { el("c3IndList").innerHTML = INDS.map(([k, n]) => `<label class="c3ind"><input type="checkbox" data-ind="${k}"${S.ind[k] ? " checked" : ""}> ${n}</label>`).join(""); }
+
+  /* ---------- replay and practice trades ---------- */
+  function startReplay() {
+    if (!S.cs.length) return; const R = S.replay; R.on = true; R.i = Math.max(30, S.cs.length - 1 - Math.min(150, Math.floor(S.cs.length / 3))); R.playing = false; R.trade = null; R.done = [];
+    el("c3Replay").hidden = false; el("c3Rs").min = 30; el("c3Rs").max = S.cs.length - 1; el("c3Rs").value = R.i; replayRefresh(true); el("c3Rp").textContent = "Play";
+  }
+  function stopReplay(silent) {
+    const R = S.replay; if (!R.on) return; R.on = false; R.playing = false; clearInterval(R.timer); R.trade = null; S.ephemeral = []; el("c3Replay").hidden = true;
+    if (!silent) { fillSeries(); header(); crossInfo(null); }
+  }
+  function replayRefresh(rebuild) {
+    const R = S.replay; fillSeries(); header(); crossInfo(null); el("c3Rs").value = R.i;
+    if (rebuild) { try { const n = R.i + 1; S.chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 100), to: n + 12 }); } catch {} }
+    const t = R.trade, done = R.done, tot = done.reduce((a, x) => a + x.r, 0), w = done.filter(x => x.r > 0).length;
+    el("c3Rsum").textContent = (done.length ? `${done.length} trades, ${w} won, total ${(tot >= 0 ? "+" : "") + tot.toFixed(2)}R` : "No practice trades yet") + (t ? ` · ${t.dir} open` : "");
+    S.ephemeral = t ? [t.box] : []; S.dirty = true;
+  }
+  function replayStep(n) {
+    const R = S.replay; const next = Math.min(S.cs.length - 1, Math.max(30, R.i + n)); if (next === R.i && n > 0) { pauseReplay(); return; }
+    const fwd = next > R.i; R.i = next;
+    if (fwd && R.trade) checkTrade(S.cs[R.i]);
+    replayRefresh(false);
+    try { const ts = S.chart.timeScale(), n2 = R.i + 1, vr = ts.getVisibleLogicalRange(); if (vr && n2 > vr.to - 3) ts.scrollToPosition(10, false); } catch {}
+  }
+  function pauseReplay() { const R = S.replay; R.playing = false; clearInterval(R.timer); el("c3Rp").textContent = "Play"; }
+  function toggleReplay() { const R = S.replay; if (R.playing) { pauseReplay(); return; } R.playing = true; el("c3Rp").textContent = "Pause"; R.timer = setInterval(() => replayStep(1), R.speed); }
+  function openTrade(dir) {
+    const R = S.replay; if (R.trade) { closeTrade(visibleCs()[R.i][4], "closed by you"); }
+    const cs = S.cs, c = cs[R.i], a = atrAt(cs, R.i) || c[4] * 0.002, buy = dir === "BUY", e = c[4];
+    const sl = buy ? e - R.slAtr * a : e + R.slAtr * a, tp = buy ? e + R.tpAtr * a : e - R.tpAtr * a;
+    R.trade = { dir, e, sl, tp, box: { id: "rt", live: true, type: buy ? "long" : "short", pts: [{ t: c[0], p: e }], sl, tp, w: (TFSEC[S.tf] || 60) * 25 } };
+    replayRefresh(false);
+  }
+  function checkTrade(c) {
+    const R = S.replay, t = R.trade; if (!t) return; const buy = t.dir === "BUY", risk = Math.abs(t.e - t.sl);
+    const slHit = buy ? c[3] <= t.sl : c[2] >= t.sl, tpHit = buy ? c[2] >= t.tp : c[3] <= t.tp;
+    if (slHit) closeTrade(t.sl, "stopped out"); else if (tpHit) closeTrade(t.tp, "target hit");
+  }
+  function closeTrade(px, why) {
+    const R = S.replay, t = R.trade; if (!t) return; const buy = t.dir === "BUY", risk = Math.abs(t.e - t.sl), r = ((buy ? px - t.e : t.e - px) / risk);
+    R.done.push({ dir: t.dir, r, why }); t.box.res = `${r >= 0 ? "+" : ""}${r.toFixed(2)}R ${why}`; S.draws.push(Object.assign({}, t.box, { id: uid(), live: true, ephemeralDone: true })); R.trade = null;
+  }
+
+  /* ---------- tool bar ---------- */
+  const TOOLS = [["cursor", "Select"], ["trend", "Trend"], ["ray", "Ray"], ["hline", "Level"], ["rect", "Box"], ["fib", "Fib"], ["long", "Buy box"], ["short", "Sell box"], ["text", "Text"]];
+
+  /* ---------- wiring ---------- */
+  const openBs = id => { el(id).hidden = false; }, closeBs = id => { el(id).hidden = true; };
+  function mount() {
+    wrap = el("c3Wrap"); cv = el("c3Draw"); ctx = cv.getContext("2d");
+    for (const id of ["c3TfSheet", "c3DrawSheet", "c3Ind"]) el(id).addEventListener("click", e => { if (e.target === el(id)) closeBs(id); });
+    el("c3TfBtn").onclick = () => openBs("c3TfSheet");
+    el("c3Tfs").onclick = e => { const b = e.target.closest("[data-tf]"); if (b) { closeBs("c3TfSheet"); setTf(b.dataset.tf); } };
+    el("c3DrawBtn").onclick = () => openBs("c3DrawSheet");
+    el("c3Tools").innerHTML = TOOLS.filter(t => t[0] !== "cursor").map(([k, n]) => `<button type="button" class="c3chip" data-t="${k}">${n}</button>`).join("") + `<button type="button" class="c3chip" id="c3Clr">Clear all</button>`;
+    el("c3Tools").onclick = e => {
+      const b = e.target.closest("button"); if (!b) return;
+      if (b.dataset.t) { closeBs("c3DrawSheet"); setTool(b.dataset.t); return; }
+      if (b.id === "c3Clr") { if (b.dataset.arm) { S.draws = []; S.ai = S.ai.filter(d => d.sym !== S.sym); S.sel = null; saveDraws(); syncPointer(); updateSelUi(); S.dirty = true; b.textContent = "Clear all"; delete b.dataset.arm; closeBs("c3DrawSheet"); } else { b.dataset.arm = 1; b.textContent = "Tap again"; setTimeout(() => { if (b.dataset.arm) { delete b.dataset.arm; b.textContent = "Clear all"; } }, 3000); } }
+    };
+    el("c3Mag").onclick = () => { S.magnet = !S.magnet; lsSet("c3.magnet", S.magnet); el("c3Mag").textContent = "Magnet " + (S.magnet ? "on" : "off"); };
+    el("c3Mag").textContent = "Magnet " + (S.magnet ? "on" : "off");
+    el("c3Del").onclick = () => { if (S.sel) { S.draws = S.draws.filter(d => d !== S.sel); S.ai = S.ai.filter(d => d !== S.sel); S.sel = null; saveDraws(); syncPointer(); updateSelUi(); S.dirty = true; } };
+    el("c3Done").onclick = () => { S.sel = null; setTool("cursor"); };
+    cv.addEventListener("pointerdown", onDown); cv.addEventListener("pointermove", onMove); cv.addEventListener("pointerup", onUp); cv.addEventListener("pointercancel", onUp);
+    let down = null;
+    wrap.addEventListener("pointerdown", e => { if (e.target === cv || e.target.closest("#c3Over,#c3Mini")) return; down = { ...pointerPos(e), t: Date.now() }; }, true);
+    wrap.addEventListener("pointerup", e => { if (!down || S.tool !== "cursor") { down = null; return; } const p = pointerPos(e); if (Math.hypot(p.x - down.x, p.y - down.y) < 8 && Date.now() - down.t < 500) onTap(p); down = null; }, true);
+    el("c3Sym").onclick = () => openSheet("pick"); el("c3Close").onclick = closeSheet;
+    el("c3Cats").onclick = e => { const b = e.target.closest("[data-cat]"); if (b) { cat = b.dataset.cat; results = null; el("c3Q").value = ""; renderCats(); renderList(); } };
+    el("c3Q").oninput = e => { clearTimeout(searchTimer); const q = e.target.value.trim(); searchTimer = setTimeout(() => doSearch(q), 350); };
+    el("c3List").onclick = e => { const row = e.target.closest(".c3row"); if (!row) return; if (e.target.closest("[data-star]")) { toggleFav(row.dataset.sym, row.dataset.name); return; } if (sheetMode === "add") { if (!S.fav.some(f => f.sym === row.dataset.sym)) toggleFav(row.dataset.sym, row.dataset.name); closeSheet(); return; } setSym(row.dataset.sym, row.dataset.name); };
+    el("c3Star").onclick = () => toggleFav(S.sym, S.name);
+    el("c3IndBtn").onclick = () => { renderInds(); openBs("c3Ind"); };
+    el("c3IndList").onchange = e => { const k = e.target.dataset.ind; if (!k) return; S.ind[k] = e.target.checked; lsSet("c3.ind", S.ind); buildChart(); };
+    el("c3RepBtn").onclick = () => { if (S.replay.on) stopReplay(); else startReplay(); el("c3RepBtn").classList.toggle("on", S.replay.on); };
+    el("c3AiBtn").onclick = () => { el("c3Hint").textContent = "Analyse is coming in the next update"; setTimeout(() => { if (el("c3Hint").textContent.startsWith("Analyse")) el("c3Hint").textContent = ""; }, 2500); };
+    el("c3Rp").onclick = toggleReplay; el("c3Rn").onclick = () => { pauseReplay(); replayStep(1); }; el("c3Rb").onclick = () => { pauseReplay(); replayStep(-1); }; el("c3Rx").onclick = () => { stopReplay(); el("c3RepBtn").classList.remove("on"); };
+    el("c3Rs").oninput = e => { pauseReplay(); const R = S.replay; R.i = +e.target.value; R.trade = null; replayRefresh(true); };
+    el("c3Rsp").onchange = e => { S.replay.speed = +e.target.value; if (S.replay.playing) { clearInterval(S.replay.timer); S.replay.timer = setInterval(() => replayStep(1), S.replay.speed); } };
+    el("c3Rbuy").onclick = () => openTrade("BUY"); el("c3Rsell").onclick = () => openTrade("SELL"); el("c3Rclose").onclick = () => { const R = S.replay; if (R.trade) { closeTrade(S.cs[R.i][4], "closed by you"); replayRefresh(false); } };
+    el("c3Rsl").onchange = e => { S.replay.slAtr = Math.max(0.2, +e.target.value || 1); }; el("c3Rtp").onchange = e => { S.replay.tpAtr = Math.max(0.2, +e.target.value || 2); };
+    renderTfs(); loadDraws();
+    window.addEventListener("resize", () => { S.dirty = true; });
+    api("/api/c3/fav").then(r => { if (r && Array.isArray(r.fav) && r.fav.length) { S.fav = r.fav; lsSet("c3.fav", S.fav); renderFavBar(); header(); } }).catch(() => {});
+  }
+
+  let mounted = false;
+  function ensureMount() { if (!mounted && LW) { mounted = true; mount(); } }
+  /* ---------- watchlist ---------- */
+  let wlQ = {}, wlEditing = false, wlTimer = null, wlOn = false;
+  const logoText = s => s.replace(/=F$|-USD$|=X$|^\^/g, "").slice(0, 4);
+  window.c3WatchRender = function () {
+    const box = document.getElementById("wlList"); if (!box) return;
+    box.innerHTML = S.fav.map(f => { const q = wlQ[f.sym], pr = q ? q.price : null, ch = q && q.prev ? pr - q.prev : null, pc = ch != null ? ch / q.prev * 100 : null, up = ch >= 0, d = pr != null ? precisionOf(pr) : 2;
+      return `<div class="wl" data-sym="${esc(f.sym)}" data-name="${esc(f.name)}"><div class="lg">${esc(logoText(f.sym))}</div><div class="nm"><b>${esc(logoText(f.sym))}</b><span>${esc(f.name)}</span></div><div class="pr">${pr != null ? pr.toLocaleString("en", { minimumFractionDigits: d, maximumFractionDigits: d }) : "…"}${ch != null ? `<span style="color:var(--${up ? "buy" : "sell"})">${(up ? "+" : "") + ch.toFixed(d)} &nbsp;${(up ? "+" : "") + pc.toFixed(2)}%</span>` : ""}</div>${wlEditing ? `<button type="button" class="rm" data-rm="1" aria-label="Remove">✕</button>` : ""}</div>`; }).join("");
+    document.getElementById("wlNote").textContent = S.fav.length ? "" : "Nothing here yet. Tap Add symbol to pick instruments.";
+    document.getElementById("wlEdit").textContent = wlEditing ? "Done" : "Edit";
+  };
+  async function wlLoad() {
+    if (!S.fav.length) return;
+    try { const r = await api("/api/c3/quotes?syms=" + encodeURIComponent(S.fav.map(f => f.sym).join(","))); (r.quotes || []).forEach(q => { wlQ[q.sym] = q; }); } catch {}
+    if (wlOn) window.c3WatchRender();
+  }
+  let wlMounted = false;
+  window.c3WatchShow = function () {
+    ensureMount(); wlOn = true;
+    if (!wlMounted) {
+      wlMounted = true;
+      document.getElementById("wlAdd").onclick = () => openSheet("add");
+      document.getElementById("wlEdit").onclick = () => { wlEditing = !wlEditing; window.c3WatchRender(); };
+      document.getElementById("wlList").onclick = e => { const row = e.target.closest(".wl"); if (!row) return; if (e.target.closest("[data-rm]")) { toggleFav(row.dataset.sym, row.dataset.name); return; } if (wlEditing) return; setSym(row.dataset.sym, row.dataset.name); location.hash = "#chart"; };
+    }
+    window.c3WatchRender(); wlLoad(); clearInterval(wlTimer); wlTimer = setInterval(() => { if (!document.hidden) wlLoad(); }, 20000);
+  };
+  window.c3WatchHide = function () { wlOn = false; clearInterval(wlTimer); };
+  window.c3Show = function () {
+    if (!LW) { el("c3Status").textContent = "The chart library did not load. Check that vendor/lwc.js is in the repo."; return; }
+    ensureMount();
+    S.running = true; requestAnimationFrame(loop);
+    if (!S.ready) load(); else load("quiet");
+    clearInterval(S.timer); S.timer = setInterval(() => { if (!S.replay.on && !document.hidden && !drag && !S.pending) load("quiet"); }, 20000);
+  };
+  window.c3Hide = function () { S.running = false; clearInterval(S.timer); if (S.replay.playing) pauseReplay(); };
+  window.c3Theme = function () { if (S.chart) buildChart(); };
+  window.c3 = {   // used by the analysis stage
+    state: S, candles: () => S.cs, tf: () => S.tf, sym: () => S.sym, tfSec: TFSEC, atrAt,
+    addDrawings(list) { S.ai = S.ai.filter(d => d.sym !== S.sym).concat(list.map(d => Object.assign({ id: uid(), ai: true, sym: S.sym }, d))); S.dirty = true; },
+    clearAi() { S.ai = []; S.dirty = true; },
+    refresh() { S.dirty = true; },
+  };
+  const v = el("v-chart"); if (v && v.classList.contains("on")) window.c3Show();
+  const w = el("v-watch"); if (w && w.classList.contains("on")) window.c3WatchShow();
+})();
+
+/* ---------- Settings tab: themes, Google sign-in, signal alerts, AI connectors, about ---------- */
+(function () {
+  "use strict";
+  const el = id => document.getElementById(id);
+  const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const api = (p, o) => window.api(p, o);
+  let ST = null, open = null, msg = {}, gisLoaded = false;
+  const put = body => api("/api/c3/settings", { method: "PUT", body: JSON.stringify(body) }).then(r => { ST = r; render(); return r; });
+
+  function themeHtml() {
+    const cur = window.getTheme ? window.getTheme() : "";
+    return `<div class="card"><h3>Appearance</h3><div class="thg">${(window.THEMES || []).map(t => `<button type="button" data-th="${t[0]}" aria-pressed="${t[0] === cur}"><span class="sw" style="background:linear-gradient(135deg,${t[2]} 50%,${t[3]} 50%)"></span>${esc(t[1])}</button>`).join("")}</div></div>`;
+  }
+  function googleHtml() {
+    const g = ST.google, u = g.user;
+    let body;
+    if (u) body = `<div class="gProf">${u.picture ? `<img src="${esc(u.picture)}" alt="" referrerpolicy="no-referrer">` : ""}<div style="min-width:0"><b>${esc(u.name)}</b><div class="note" style="margin:0">${esc(u.email)}</div></div></div><div class="actions" style="margin-top:10px"><button class="btn small" id="gOut" type="button">Sign out</button></div>`;
+    else if (!g.clientId) body = `<p class="note">Google sign-in needs a free Google client ID.</p><ol class="note" style="margin:6px 0 0 18px;padding:0"><li>Open console.cloud.google.com, create a project, then APIs and Services, Credentials, Create credentials, OAuth client ID, type Web application.</li><li>Under Authorised JavaScript origins add your Chloe 3 address.</li><li>Copy the client ID and add it on Render as <b>GOOGLE_CLIENT_ID</b>, then redeploy.</li></ol>`;
+    else body = `<p class="note">Sign in so alerts know which email to send to.</p><div id="gBtn" style="margin-top:8px;min-height:44px"></div>${msg.g ? `<p class="status err">${esc(msg.g)}</p>` : ""}`;
+    return `<div class="card"><h3>Google account</h3>${body}</div>`;
+  }
+  function alertsHtml() {
+    const a = ST.alerts, u = ST.google.user;
+    return `<div class="card"><h3>Signal alerts by email</h3>
+      <p class="note">When Chloe's scorer finds a BUY or SELL at or above your score, it sends it to your Google email through a free Zapier webhook.</p>
+      <label class="tgl" style="margin:8px 0"><input type="checkbox" id="alOn"${a.on ? " checked" : ""}> Send me alerts</label>
+      <label class="note">Minimum score <input class="inp" id="alMin" type="number" min="40" max="95" value="${a.min}" style="width:80px;display:inline-block"></label>
+      <p class="note" style="margin-top:10px">Zapier webhook address</p>
+      <div class="composer"><input class="inp" id="alHook" type="url" inputmode="url" placeholder="https://hooks.zapier.com/hooks/catch/…" value="${esc(a.hook)}"><button class="btn" id="alSave" type="button">Save</button></div>
+      <details style="margin-top:8px"><summary class="note">How to set the Zap up</summary><ol class="note" style="margin:6px 0 0 18px;padding:0"><li>In Zapier make a Zap: trigger Webhooks by Zapier, Catch Hook. Copy its address into the box above.</li><li>Action: Gmail, Send Email. To = the <b>email</b> field, Subject = <b>subject</b>, Body = <b>text</b>.</li><li>Tap Send test alert below, then publish the Zap.</li></ol></details>
+      <div class="actions" style="margin-top:10px"><button class="btn small" id="alTest" type="button"${a.hook ? "" : " disabled"}>Send test alert</button></div>
+      ${!u ? `<p class="note" style="color:var(--warn)">Sign in with Google above first, otherwise no email address is attached.</p>` : ""}
+      ${!ST.persistent ? `<p class="note" style="color:var(--warn)">Upstash is not connected, so these settings reset when the server restarts.</p>` : ""}
+      ${msg.al ? `<p class="status">${esc(msg.al)}</p>` : ""}</div>`;
+  }
+  function aiHtml() {
+    return `<div class="card"><h3>AI connectors</h3><p class="note">Add your own key for any AI you pay for or use free. Chloe's analysts will use the one you pick. Keys are saved on your server, never in the app files.</p>${ST.providers.map(p => `<div class="aiRow" data-id="${p.id}"><div class="top2"><div><b>${esc(p.name)}</b> <span class="by">${esc(p.by)}</span></div><span class="chipS${p.connected ? " ok" : ""}">${p.connected ? "Connected " + esc(p.hint) : "Not connected"}</span></div>
+      ${open === p.id ? `<div class="act"><input class="inp" type="password" autocomplete="off" placeholder="Paste API key" id="key_${p.id}"><button class="btn small primary" data-a="save" type="button">Save</button><a class="note" href="${esc(p.url)}" target="_blank" rel="noopener">Get a key</a></div>` : `<div class="act"><button class="btn small" data-a="${p.connected ? "test" : "add"}" type="button">${p.connected ? "Test" : "Add key"}</button>${p.connected ? `<button class="btn small" data-a="add" type="button">Change</button><button class="btn small" data-a="rm" type="button">Remove</button><label class="note"><input type="radio" name="aiuse" data-a="use"${ST.ai === p.id ? " checked" : ""}> Use for analysts</label>` : ""}</div>`}
+      ${msg[p.id] ? `<p class="status${/^OK/.test(msg[p.id]) ? "" : " err"}">${esc(msg[p.id])}</p>` : ""}</div>`).join("")}</div>`;
+  }
+  function otherHtml() {
+    return `<div class="card"><h3>Other connections</h3>
+      <div class="aiRow"><div class="top2"><div><b>TradingView alerts</b></div><span class="chipS${ST.tvKey ? " ok" : ""}">${ST.tvKey ? "Key set" : "TV_KEY missing"}</span></div><p class="note" style="margin:4px 0 0">Alerts from your own TradingView script post to <b>/tv/hook</b> on this server and land in the Log. TradingView needs a paid plan for webhooks.</p></div>
+      <div class="aiRow"><div class="top2"><div><b>Zapier</b></div><span class="chipS${ST.alerts.hook ? " ok" : ""}">${ST.alerts.hook ? "Webhook saved" : "Not set"}</span></div><p class="note" style="margin:4px 0 0">Used for email alerts above. The same Zap can also post to Telegram, Sheets or Slack.</p></div>
+      <div class="aiRow"><div class="top2"><div><b>Prices</b></div><span class="chipS ok">Free feed</span></div><p class="note" style="margin:4px 0 0">Charts and the watchlist use the free Yahoo Finance feed. It is unofficial and can be delayed or stop without notice.</p></div></div>`;
+  }
+  function aboutHtml() {
+    return `<div class="card"><h3>About Chloe 3</h3>
+      <p class="note">Chloe 3 is your trading workspace: a TradingView-style chart with drawing tools, indicators and replay, a watchlist of any instrument, news with analysis, and a log of every signal she scores.</p>
+      <p class="note"><b>Analysts.</b> Four analysts feed each view: macro (rates, data and the news calendar), technical (structure and indicators), liquidity (sweeps and session highs and lows) and sentiment (positioning and headlines). The Analyse button on the chart that draws the full plan is the next update.</p>
+      <p class="note"><b>Auto trading.</b> Chloe 3 does not place trades. Chloe 2's auto trader needed a MetaTrader server that has expired, so the Bot and Trade challenge are switched off. Chloe 3 scores signals from the free feed and records how each one would have done in Proof. You place trades yourself.</p>
+      <p class="note"><b>Be honest with yourself.</b> No edge is proven yet. The Proof tab shows the real numbers. Treat every signal as an idea to check, risk only what you can lose, and never trade money you need.</p>
+      <div class="actions"><button class="btn small" id="stPf" type="button">Open Proof of results</button></div></div>`;
+  }
+  function render() {
+    const box = el("stg"); if (!box || !ST) return;
+    if (open && document.activeElement && /^key_/.test(document.activeElement.id)) return;
+    box.innerHTML = themeHtml() + googleHtml() + alertsHtml() + aiHtml() + otherHtml() + aboutHtml();
+    if (!ST.google.user && ST.google.clientId) initGoogle();
+  }
+  function initGoogle() {
+    const draw = () => { try { window.google.accounts.id.initialize({ client_id: ST.google.clientId, callback: async r => { try { ST = await api("/api/c3/google", { method: "POST", body: JSON.stringify({ credential: r.credential }) }); msg.g = ""; } catch (e) { msg.g = e.message; } render(); } }); window.google.accounts.id.renderButton(el("gBtn"), { theme: "outline", size: "large", text: "signin_with", width: 260 }); } catch (e) { msg.g = "Google sign-in could not load"; } };
+    if (window.google && window.google.accounts) return draw();
+    if (gisLoaded) return; gisLoaded = true;
+    const sc = document.createElement("script"); sc.src = "https://accounts.google.com/gsi/client"; sc.async = true; sc.onload = draw; sc.onerror = () => { gisLoaded = false; msg.g = "Could not reach Google"; render(); }; document.head.appendChild(sc);
+  }
+  async function onClick(e) {
+    const th = e.target.closest("[data-th]"); if (th) { window.applyTheme(th.dataset.th); render(); return; }
+    if (e.target.id === "gOut") { ST = await api("/api/c3/google/out", { method: "POST", body: "{}" }); render(); return; }
+    if (e.target.id === "stPf") { location.hash = "#proof"; return; }
+    if (e.target.id === "alSave") { try { await put({ alerts: { hook: el("alHook").value, on: el("alOn").checked, min: el("alMin").value } }); msg.al = "Saved"; } catch (er) { msg.al = er.message; } render(); return; }
+    if (e.target.id === "alTest") { msg.al = "Sending…"; render(); try { await api("/api/c3/alert-test", { method: "POST", body: "{}" }); msg.al = "Test sent. Check your Zap history and your inbox."; } catch (er) { msg.al = er.message; } render(); return; }
+    const row = e.target.closest(".aiRow[data-id]"), a = e.target.dataset && e.target.dataset.a; if (!row || !a) return; const id = row.dataset.id;
+    if (a === "add") { open = id; render(); const i = el("key_" + id); if (i) i.focus(); return; }
+    if (a === "save") { const v = el("key_" + id).value.trim(); open = null; msg[id] = ""; try { await put({ key: { id, key: v } }); } catch (er) { msg[id] = er.message; render(); } return; }
+    if (a === "rm") { msg[id] = ""; await put({ key: { id, key: "" } }); return; }
+    if (a === "use") { await put({ ai: id }); return; }
+    if (a === "test") { msg[id] = "Testing…"; render(); try { const r = await api("/api/c3/test", { method: "POST", body: JSON.stringify({ id }) }); msg[id] = r.ok ? `OK, answered in ${r.ms} ms` : r.error; } catch (er) { msg[id] = er.message; } render(); }
+  }
+  let wired = false;
+  window.c3SettingsShow = async function () {
+    if (!wired) { wired = true; el("stg").addEventListener("click", onClick); el("stg").addEventListener("change", e => { if (e.target.id === "alOn") { put({ alerts: { on: e.target.checked } }).catch(er => { msg.al = er.message; render(); }); } }); }
+    try { ST = await api("/api/c3/settings"); } catch (e) { if (e && e.locked && window.showUnlock) window.showUnlock(); el("stg").innerHTML = `<div class="card"><p class="status err">${esc(e.message)}</p></div>`; return; }
+    render();
+  };
+  const v = document.getElementById("v-settings"); if (v && v.classList.contains("on")) window.c3SettingsShow();
+})();
