@@ -834,10 +834,10 @@ function analyze(key) {
   // Risk
   const trD = trs(d1), ratioD = mean(trD.slice(-5)) / mean(trD.slice(-25)), trH = trs(h1), ratioH = mean(trH.slice(-14)) / mean(trH);
   const vol = ratioH > 1.3 ? "HIGH" : ratioH < 0.8 ? "LOW" : "NORMAL";
-  const flow = flowScan(R), fs = flow ? flow.score : 0, lmap = liqMapOf(key, d1, h1, price, atrD);
+  const flow = null, fs = 0, lmap = liqMapOf(key, d1, h1, price, atrD);
   const rAdj = researchAdj(key), sentX = clamp(sent + rAdj);
-  const net = 0.3 * tech + 0.15 * liq + 0.2 * macro + 0.15 * sentX + 0.2 * fs;
-  const votes = [voteOf(tech), voteOf(liq), voteOf(macro), voteOf(sentX), voteOf(fs)];
+  const net = 0.4 * tech + 0.2 * liq + 0.25 * macro + 0.15 * sentX;
+  const votes = [voteOf(tech), voteOf(liq), voteOf(macro), voteOf(sentX)];
   const nn = newsNear(key); let verdict = net > 0.12 ? "BUY" : net < -0.12 ? "SELL" : "WAIT"; const blocked = nn && nn.block && verdict !== "WAIT"; if (blocked) verdict = "WAIT";
   const agree = verdict === "WAIT" ? 0 : votes.filter(v => v === verdict).length;
   let rp = 0; const rn = [];
@@ -859,9 +859,9 @@ function analyze(key) {
     const sl = Math.max(2 * atrM15, 1e-9), sgn = verdict === "BUY" ? 1 : -1;
     plan = { entry: price, sl: price - sgn * sl, tp1: price + sgn * 1.5 * sl, tp2: price + sgn * 3 * sl, dist: sl };
   }
-  const ctx = { tf: { d1: tf.d1, h4: tf.h4, h1: tf.h1, m15: tf.m15 }, fs, level, vol, news: !!(evToday || nn), rsi: r14, hr: new Date().getUTCHours(), votes: { macro: votes[2], tech: votes[0], liq: votes[1], sent: votes[3], flow: votes[4] } };
+  const ctx = { tf: { d1: tf.d1, h4: tf.h4, h1: tf.h1, m15: tf.m15 }, fs, level, vol, news: !!(evToday || nn), rsi: r14, hr: new Date().getUTCHours(), votes: { macro: votes[2], tech: votes[0], liq: votes[1], sent: votes[3] } };
   return { key, price, ctx, lastT: m15.at(-1).t, flow, lmap, tf, net, verdict, conv, agree, move, vol, level, mult,
-    council: { macro: { s: macro, text: macroText, src: macroSrc }, tech: { s: tech, text: techText, src: "Twelve Data candles" }, liq: { s: liq, text: liqText, src: "Twelve Data candles" }, sent: { s: sentX, text: sentText + (rAdj ? ` Chloe's own research leans ${rAdj > 0 ? "bullish" : "bearish"} (${research.pairs[key].why})` : ""), src: sentSrc + (rAdj ? ", Chloe's research" : "") }, flow: { s: fs, text: flow ? flow.text : "No candle data for order flow.", src: "Candle closes on 5 min to daily" } },
+    council: { macro: { s: macro, text: macroText, src: macroSrc }, tech: { s: tech, text: techText, src: "Twelve Data candles" }, liq: { s: liq, text: liqText, src: "Twelve Data candles" }, sent: { s: sentX, text: sentText + (rAdj ? ` Chloe's own research leans ${rAdj > 0 ? "bullish" : "bearish"} (${research.pairs[key].why})` : ""), src: sentSrc + (rAdj ? ", Chloe's research" : "") } },
     riskText, drv: DV, blocked: blocked ? nn : null, pdh, pdl, hi5, lo5, plan, atrD, h1: h1.slice(-72), ev: evToday,
     bars: { m15: m15.slice(-140), h1: h1.slice(-140), h4: h4.slice(-140), d1: d1.slice(-100) },
     pools: cand, sweep: sweptLow ? { n: sweptLow.n, up: true } : sweptHigh ? { n: sweptHigh.n, up: false } : null, nearUp: above || null, nearDn: below || null };
@@ -998,10 +998,10 @@ function renderSignal() {
       <li><b>Technical</b><span>Trend and structure across D1, H4, H1 and M15.</span></li>
       <li><b>Liquidity</b><span>Where stops sit: previous-day and 5-day highs and lows, Asia range.</span></li>
       <li><b>Sentiment</b><span>Options put/call ratio, plus momentum and crowding.</span></li>
-      <li><b>Order flow</b><span>Buyers against sellers on every timeframe.</span></li><li><b>Risk</b><span>Volatility, news and disagreement. Sets your size.</span></li></ul></div>`;
+      <li><b>Risk</b><span>Volatility, news and disagreement. Sets your size.</span></li></ul></div>`;
     return;
   }
-  const names = [["Macro Economist", "macro"], ["Technical Analyst", "tech"], ["Liquidity", "liq"], ["Sentiment", "sent"], ["Order Flow", "flow"]];
+  const names = [["Macro Economist", "macro"], ["Technical Analyst", "tech"], ["Liquidity", "liq"], ["Sentiment", "sent"]];
   const votes = names.map(([, k]) => voteOf(A.council[k].s));
   const nb = votes.filter(v => v === "BUY").length, ns = votes.filter(v => v === "SELL").length;
   const cls = A.verdict === "BUY" ? "buy" : A.verdict === "SELL" ? "sell" : "wait";
@@ -1024,7 +1024,7 @@ function renderSignal() {
     <div class="meta-line"><span>Council: BUY ${nb} · SELL ${ns} · NEUTRAL ${5 - nb - ns}</span><span id="hitLine"></span></div>
   </section>
   <section class="card" aria-label="Council">
-    <div class="sec-head" style="margin-bottom:6px"><h2 class="h-sec">AI council</h2><span class="note">Votes weighted: technical 30, macro 20, order flow 20, liquidity 15, sentiment 15</span></div>${rows}
+    <div class="sec-head" style="margin-bottom:6px"><h2 class="h-sec">AI council</h2><span class="note">Votes weighted: technical 40, macro 25, liquidity 20, sentiment 15</span></div>${rows}
   </section>
   ${A.blocked ? `<section class="card" style="border-color:var(--warn)"><p class="note" style="color:var(--warn)"><b>Stand aside.</b> ${esc(A.blocked.cur)} ${esc(A.blocked.title)} ${A.blocked.mins >= 0 ? "lands in " + A.blocked.mins + " minutes" : "came out " + (-A.blocked.mins) + " minutes ago"}. The analysts would have said ${A.net > 0 ? "BUY" : "SELL"}, but price is too jumpy around big news, so this shows WAIT. Run again about 20 minutes after the release.</p></section>` : ""}
   ${A.drv ? driversCard(A) : ""}
@@ -1343,7 +1343,7 @@ async function persist() {
 }
 async function addLog(A, entered) {
   const P = A.plan, e = { id: "s" + Date.now(), ts: Date.now(), entered: !!entered, enteredAt: entered ? Date.now() : null, k: A.key === "NASDAQ" && ndx && !brokerNas ? ndx.k : 1, pair: A.key, dir: A.verdict, conv: A.conv, entry: P.entry, sl: P.sl, tp1: P.tp1, tp2: P.tp2, mult: A.mult, outcome: null,
-    votes: { macro: voteOf(A.council.macro.s), tech: voteOf(A.council.tech.s), liq: voteOf(A.council.liq.s), sent: voteOf(A.council.sent.s), flow: voteOf(A.council.flow.s) }, ctx: A.ctx };
+    votes: { macro: voteOf(A.council.macro.s), tech: voteOf(A.council.tech.s), liq: voteOf(A.council.liq.s), sent: voteOf(A.council.sent.s) }, ctx: A.ctx };
   log.unshift(e);
   try { await persist(); } catch { log.shift(); return false; }
   renderLog(); return true;
@@ -1388,7 +1388,6 @@ function whyLost(l) {
   } else if (c) {
     if (c.tf && c.tf.d1 * dir < -0.1 && c.tf.h4 * dir < -0.1) r.push("went against the daily and 4 hour trend");
     else if (c.tf && c.tf.h1 * dir < -0.1 && c.tf.m15 * dir < -0.1) r.push("went against the 1 hour and 15 minute trend");
-    if (Number.isFinite(c.fs) && c.fs * dir < -0.15) r.push("order flow disagreed (the other side had more pressure)");
     if (c.votes) { const agree = Object.values(c.votes).filter(v => v === l.dir).length, n = Object.keys(c.votes).length; if (agree <= Math.floor(n / 2)) r.push(`only ${agree} of ${n} analysts agreed`); }
     if (c.news) r.push("major news was due or close that day");
     if (c.level === "HIGH" || c.level === "MEDIUM") r.push(`the Risk analyst flagged ${c.level}`);
@@ -2047,7 +2046,7 @@ function renderTvCard() {
 /* ---------- the hive: every analyst as a node around Chloe ---------- */
 function renderHive() {
   const el = $("#hiveCard"), A = results[pair]; if (!el || !A) { if (el) el.innerHTML = ""; return; }
-  const C = A.council, nodes = [["Macro", C.macro.s], ["Technical", C.tech.s], ["Liquidity", C.liq.s], ["Sentiment", C.sent.s], ["Order flow", C.flow ? C.flow.s : 0], ["Risk", A.level === "HIGH" ? -0.8 : A.level === "MEDIUM" ? -0.35 : 0.3]];
+  const C = A.council, nodes = [["Macro", C.macro.s], ["Technical", C.tech.s], ["Liquidity", C.liq.s], ["Sentiment", C.sent.s], ["Risk", A.level === "HIGH" ? -0.8 : A.level === "MEDIUM" ? -0.35 : 0.3]];
   const W = 340, H = 270, cx = W / 2, cy = 128, R = 96, col = (v, i) => i === 5 ? (A.level === "HIGH" ? "var(--sell)" : A.level === "MEDIUM" ? "var(--accent)" : "var(--buy)") : v > 0.15 ? "var(--buy)" : v < -0.15 ? "var(--sell)" : "var(--ink-3,#999)";
   const cv = A.verdict === "BUY" ? "var(--buy)" : A.verdict === "SELL" ? "var(--sell)" : "var(--ink-3,#999)";
   const g = nodes.map(([n, v], i) => { const a = -Math.PI / 2 + i * Math.PI * 2 / 6, x = cx + R * Math.cos(a), y = cy + R * Math.sin(a), r = 15 + 9 * Math.min(1, Math.abs(v)), c = col(v, i), ly = y + r + 11 > H - 4 ? y - r - 5 : y + r + 11;
