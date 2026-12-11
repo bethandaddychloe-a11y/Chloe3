@@ -272,7 +272,7 @@ body.c3full .top{display:none}
 body.c3full main{padding:0}
 #v-chart{display:none}
 #v-chart.on{display:flex;position:fixed;left:0;right:0;top:env(safe-area-inset-top,0px);bottom:calc(58px + env(safe-area-inset-bottom,0px));z-index:4;background:var(--bg);flex-direction:column;gap:0;animation:none}
-.c3btn{flex:none;border:0;background:none;color:var(--fg);cursor:pointer;padding:8px;border-radius:8px;display:flex;flex-direction:column;align-items:center;gap:2px;font:600 10px var(--font-mono,monospace);min-width:44px}
+.c3btn{font-size:0!important;flex:none;border:0;background:none;color:var(--fg);cursor:pointer;padding:8px;border-radius:8px;display:flex;flex-direction:column;align-items:center;gap:2px;font:600 10px var(--font-mono,monospace);min-width:44px}
 .c3btn svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .c3btn.on{color:var(--accent)}
 .c3btn:disabled{opacity:.35}
@@ -302,7 +302,7 @@ body.c3full main{padding:0}
 #c3Replay .rr{display:flex;gap:5px;flex-wrap:wrap;align-items:center;margin-top:6px}
 #c3Replay input[type=number],#c3Replay select{width:60px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:6px;font:12px var(--font-mono,monospace)}
 #c3Replay input[type=range]{width:100%}#c3Replay .c3chip{padding:6px 11px;min-height:32px;font-size:12px}
-.c3bs{position:fixed;inset:0;z-index:60;background:#0007;display:flex;align-items:flex-end}
+.rpRow{display:flex;align-items:center;gap:16px;width:100%;padding:18px 20px;background:none;border:0;color:var(--fg);font:inherit;font-size:17px;text-align:left;cursor:pointer}.rpRow i{margin-left:auto;font-style:normal;opacity:.7}.rpRow .rd{width:34px;height:34px;border:2px solid var(--muted);border-radius:50%;flex:none;position:relative}.rpRow .rd.on::after{content:'';position:absolute;inset:7px;border-radius:50%;background:var(--fg)}.rpRow .ck{width:34px;text-align:center;font-size:20px}.c3bs{position:fixed;inset:0;z-index:60;background:#0007;display:flex;align-items:flex-end}
 .c3bs[hidden]{display:none}
 .c3bs .in{width:100%;max-height:75vh;overflow-y:auto;background:var(--bg);border-top:1px solid var(--line);border-radius:16px 16px 0 0;padding:14px 16px calc(16px + env(safe-area-inset-bottom,0px))}
 .c3bs h3{margin:0 0 10px;font-size:15px}
@@ -357,8 +357,8 @@ body.c3full main{padding:0}
       <div id="c3Replay" hidden>
         <input type="range" id="c3Rs" min="30" max="100" value="30" aria-label="Replay position">
         <div class="rr"><button type="button" class="c3chip" id="c3Rb">◀</button><button type="button" class="c3chip" id="c3Rp">Play</button><button type="button" class="c3chip" id="c3Rn">▶</button>
-        <select id="c3Rsp" aria-label="Speed"><option value="2000">Slow</option><option value="1000" selected>Normal</option><option value="400">Fast</option><option value="150">Very fast</option></select><button type="button" class="c3chip" id="c3Rx">Exit</button></div>
-        <div class="rr"><button type="button" class="c3chip" id="c3Rbuy" style="color:var(--buy)">Buy</button><button type="button" class="c3chip" id="c3Rsell" style="color:var(--sell)">Sell</button><button type="button" class="c3chip" id="c3Rclose">Close</button>
+        <select id="c3Rsp" aria-label="Speed"><option value="2000">Slow</option><option value="1000" selected>Normal</option><option value="400">Fast</option><option value="150">Very fast</option></select><button type="button" class="c3chip" id="c3Rset" aria-label="Replay settings">⚙</button><button type="button" class="c3chip" id="c3Rx" aria-label="Exit replay">✕</button></div>
+        <div class="rr" id="c3Rtrd"><button type="button" class="c3chip" id="c3Rbuy" style="color:var(--buy)">Buy</button><button type="button" class="c3chip" id="c3Rsell" style="color:var(--sell)">Sell</button><button type="button" class="c3chip" id="c3Rclose">Close</button>
         <label class="note">SL <input type="number" id="c3Rsl" value="1" step="0.5" min="0.2"></label><label class="note">TP <input type="number" id="c3Rtp" value="2" step="0.5" min="0.2"></label><span class="note">ATR</span></div>
         <p class="note" id="c3Rsum" style="margin-top:6px"></p>
       </div>
@@ -1027,18 +1027,10 @@ function renderSignal() {
     <div class="sec-head" style="margin-bottom:6px"><h2 class="h-sec">AI council</h2><span class="note">Votes weighted: technical 40, macro 25, liquidity 20, sentiment 15</span></div>${rows}
   </section>
   ${A.blocked ? `<section class="card" style="border-color:var(--warn)"><p class="note" style="color:var(--warn)"><b>Stand aside.</b> ${esc(A.blocked.cur)} ${esc(A.blocked.title)} ${A.blocked.mins >= 0 ? "lands in " + A.blocked.mins + " minutes" : "came out " + (-A.blocked.mins) + " minutes ago"}. The analysts would have said ${A.net > 0 ? "BUY" : "SELL"}, but price is too jumpy around big news, so this shows WAIT. Run again about 20 minutes after the release.</p></section>` : ""}
-  ${A.drv ? driversCard(A) : ""}
-  <section class="card" id="hiveCard" hidden aria-label="Analysts hive"></section>
-  <section class="card" id="chartCard" aria-label="Chart"></section>
-  <section class="card" id="brainCard" aria-label="What Chloe has learned"></section>
-  <section class="card" id="researchCard" aria-label="Chloe research"></section>
-  <section class="card" id="flowCard" aria-label="Buyers vs sellers"></section>
-  <section class="card" id="lmapCard" aria-label="Liquidity map"></section>
   <section class="card" id="edgeCard" aria-label="Upcoming news lean"></section>
-  <section class="card" id="sniperCard" aria-label="Sniper setup"></section>
   <section class="card" id="planCard" aria-label="Trade plan"></section>
   <p class="foot">Rule-based signals from price data. Conviction is a strength score, not a win rate, until your log proves otherwise. Not financial advice.</p>`;
-  renderPlan(); renderHitLine(); chartSel = null; renderChart(); renderSniper(); renderFlow(); renderLmap(); renderEdge(); loadEdge(); renderHive(); renderBrain(); renderResearch(); runResearch(false);
+  renderPlan(); renderHitLine(); renderEdge(); loadEdge();
 }
 function driversCard(A) {
   const D = A.drv, bank = A.key === "GBPUSD" ? "Bank of England" : "Bank of Japan", bar = v => `<span class="${v > 0.15 ? "buy" : v < -0.15 ? "sell" : ""}">${v > 0.15 ? "pushes up" : v < -0.15 ? "pushes down" : "neutral"}</span>`;

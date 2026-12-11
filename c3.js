@@ -394,10 +394,30 @@
   function renderInds() { el("c3IndList").innerHTML = INDS.map(([k, n]) => `<label class="c3ind"><input type="checkbox" data-ind="${k}"${S.ind[k] ? " checked" : ""}> ${n}</label>`).join(""); }
 
   /* ---------- replay and practice trades ---------- */
-  function startReplay() {
-    if (!S.cs.length) return; const R = S.replay; R.on = true; R.i = Math.max(30, S.cs.length - 1 - Math.min(150, Math.floor(S.cs.length / 3))); R.playing = false; R.trade = null; R.done = [];
-    el("c3Replay").hidden = false; el("c3Rs").min = 30; el("c3Rs").max = S.cs.length - 1; el("c3Rs").value = R.i; replayRefresh(true); el("c3Rp").textContent = "Play";
+  function startReplay(idx) {
+    if (!S.cs.length) return; const R = S.replay; R.on = true; R.i = idx != null ? Math.max(30, Math.min(S.cs.length - 1, idx)) : Math.max(30, S.cs.length - 1 - Math.min(150, Math.floor(S.cs.length / 3))); R.playing = false; R.trade = null; R.done = [];
+    el("c3Replay").hidden = false; el("c3Rtrd").hidden = !showTrade; el("c3Rs").min = 30; el("c3Rs").max = S.cs.length - 1; el("c3Rs").value = R.i; replayRefresh(true); el("c3Rp").textContent = "Play"; el("c3RepBtn").classList.add("on");
   }
+  let showTrade = true, rpMode = "random";
+  function replaySheet() {
+    let sh = el("c3RpSheet");
+    if (!sh) { sh = document.createElement("div"); sh.className = "c3bs"; sh.id = "c3RpSheet"; sh.hidden = true; sh.innerHTML = `<div class="in" style="padding:0"></div>`; document.body.appendChild(sh); sh.addEventListener("click", e => { if (e.target === sh) sh.hidden = true; }); }
+    const ic = { bar: "⇤", date: "📅", first: "⚑", random: "🎲" }, rows = [["bar", "Select bar"], ["date", "Select date…"], ["first", "Select the first available date"], ["random", "Random bar"]];
+    sh.firstChild.innerHTML = rows.map(([k, t]) => `<button type="button" class="rpRow" data-k="${k}"><span class="rd${rpMode === k ? " on" : ""}"></span><span>${t}</span><i>${ic[k]}</i></button>`).join("")
+      + `<div id="rpDate" class="rpRow" hidden style="gap:8px"><input type="date" id="rpDateIn" class="inp" style="flex:1"><button type="button" class="c3chip" id="rpDateGo">Start</button></div>`
+      + `<button type="button" class="rpRow" id="rpTrd" style="border-top:1px solid var(--line)"><span class="ck">${showTrade ? "✓" : ""}</span><span>Show trading buttons</span></button>`;
+    sh.hidden = false;
+    sh.firstChild.onclick = e => {
+      const t = e.target.closest("button, .rpRow"); if (!t) return;
+      if (t.id === "rpTrd") { showTrade = !showTrade; if (S.replay.on) el("c3Rtrd").hidden = !showTrade; replaySheet(); return; }
+      if (t.id === "rpDateGo") { const v = el("rpDateIn").value; if (!v) return; const ts = Date.parse(v + "T00:00:00Z") / 1000; let i = S.cs.findIndex(c => c[0] >= ts); if (i < 0) i = S.cs.length - 1; sh.hidden = true; stopReplay(true); startReplay(i); return; }
+      const k = t.dataset && t.dataset.k; if (!k) return; rpMode = k;
+      if (k === "date") { replaySheet(); el("rpDate").hidden = false; return; }
+      sh.hidden = true; stopReplay(true);
+      if (k === "first") startReplay(30); else if (k === "random") startReplay(30 + Math.floor(Math.random() * Math.max(1, S.cs.length - 60))); else { startReplay(Math.floor(S.cs.length / 2)); hint("Drag the slider to pick the bar"); }
+    };
+  }
+  function hint(t) { const h = el("c3Hint"); if (!h) return; h.textContent = t; h.style.display = "block"; setTimeout(() => { h.style.display = ""; }, 2500); }
   function stopReplay(silent) {
     const R = S.replay; if (!R.on) return; R.on = false; R.playing = false; clearInterval(R.timer); R.trade = null; S.ephemeral = []; el("c3Replay").hidden = true;
     if (!silent) { fillSeries(); header(); crossInfo(null); }
@@ -467,7 +487,8 @@
     el("c3Star").onclick = () => toggleFav(S.sym, S.name);
     el("c3IndBtn").onclick = () => { renderInds(); openBs("c3Ind"); };
     el("c3IndList").onchange = e => { const k = e.target.dataset.ind; if (!k) return; S.ind[k] = e.target.checked; lsSet("c3.ind", S.ind); buildChart(); };
-    el("c3RepBtn").onclick = () => { if (S.replay.on) stopReplay(); else startReplay(); el("c3RepBtn").classList.toggle("on", S.replay.on); };
+    el("c3RepBtn").onclick = () => { if (S.replay.on) { stopReplay(); el("c3RepBtn").classList.remove("on"); } else replaySheet(); };
+    el("c3Rset").onclick = replaySheet;
     el("c3AiBtn").onclick = () => { if (window.c3Analyse) window.c3Analyse(); };
     el("c3Rp").onclick = toggleReplay; el("c3Rn").onclick = () => { pauseReplay(); replayStep(1); }; el("c3Rb").onclick = () => { pauseReplay(); replayStep(-1); }; el("c3Rx").onclick = () => { stopReplay(); el("c3RepBtn").classList.remove("on"); };
     el("c3Rs").oninput = e => { pauseReplay(); const R = S.replay; R.i = +e.target.value; R.trade = null; replayRefresh(true); };
@@ -581,11 +602,23 @@
       <p class="note"><b>Be honest with yourself.</b> No edge is proven yet. The Proof tab shows the real numbers. Treat every signal as an idea to check, risk only what you can lose, and never trade money you need.</p>
       <div class="actions"><button class="btn small" id="stPf" type="button">Open Proof of results</button></div></div>`;
   }
+  let page = null;
+  const PAGES = { look: ["Appearance", () => themeHtml()], google: ["Google account", () => googleHtml()], alerts: ["Signal alerts", () => alertsHtml()], ai: ["AI connectors", () => aiHtml()], other: ["Other connections", () => otherHtml()], about: ["About", () => aboutHtml()] };
+  if (!document.getElementById("c3stCss")) { const st = document.createElement("style"); st.id = "c3stCss"; st.textContent = ".stM{display:flex;flex-direction:column;gap:14px}.stM .pf{display:flex;align-items:center;gap:14px;background:var(--surface,#1c1c1e);border-radius:22px;padding:18px}.stM .av{width:56px;height:56px;border-radius:50%;background:#a5546b;color:#fff;display:grid;place-items:center;font-size:24px;font-weight:600;overflow:hidden;flex:none}.stM .av img{width:100%;height:100%;object-fit:cover}.stM .grp{background:var(--surface,#1c1c1e);border-radius:22px;overflow:hidden}.stM .row{display:flex;align-items:center;gap:14px;width:100%;padding:16px 18px;background:none;border:0;border-bottom:1px solid rgba(128,128,128,.25);color:inherit;font:inherit;font-size:17px;text-align:left;cursor:pointer}.stM .row:last-child{border-bottom:0}.stM .row span.r{margin-left:auto;font-size:13px;opacity:.6}.stM .row i{font-style:normal;opacity:.5}.stBack{display:flex;align-items:center;gap:8px;background:none;border:0;color:inherit;font:inherit;font-size:20px;font-weight:600;padding:6px 0 12px;cursor:pointer}"; document.head.appendChild(st); }
+  function menuHtml() {
+    const u = ST.google.user, a = ST.alerts, n = ST.providers.filter(p => p.connected).length;
+    const row = (k, ic, t, r) => `<button class="row" type="button" data-pg="${k}"><span>${ic}</span><span>${t}</span><span class="r">${esc(r || "")}</span><i>›</i></button>`;
+    return `<div class="stM"><div class="pf"><div class="av">${u && u.picture ? `<img src="${esc(u.picture)}" alt="" referrerpolicy="no-referrer">` : esc((u ? u.name : "C").charAt(0).toUpperCase())}</div><div style="min-width:0"><b style="font-size:20px">${u ? esc(u.name) : "Chloe 3"}</b><div class="note" style="margin:2px 0 0">${u ? esc(u.email) : "Not signed in"}</div></div></div>
+    <div class="grp">${row("look", "🎨", "Appearance", "")}${row("google", "👤", "Google account", u ? "Signed in" : "Sign in")}${row("alerts", "🔔", "Signal alerts", a.on ? "On" : "Off")}${row("ai", "🤖", "AI connectors", n ? n + " added" : "")}${row("other", "🔌", "Other connections", "")}</div>
+    <div class="grp">${row("about", "ℹ️", "About Chloe 3", "")}</div></div>`;
+  }
   function render() {
     const box = el("stg"); if (!box || !ST) return;
     if (open && document.activeElement && /^key_/.test(document.activeElement.id)) return;
-    box.innerHTML = themeHtml() + googleHtml() + alertsHtml() + aiHtml() + otherHtml() + aboutHtml();
-    if (!ST.google.user && ST.google.clientId) initGoogle();
+    if (page && PAGES[page]) {
+      box.innerHTML = `<button class="stBack" type="button" id="stBack">‹ ${PAGES[page][0]}</button>` + PAGES[page][1]();
+      if (page === "google" && !ST.google.user && ST.google.clientId) initGoogle();
+    } else box.innerHTML = menuHtml();
   }
   function initGoogle() {
     const draw = () => { try { window.google.accounts.id.initialize({ client_id: ST.google.clientId, callback: async r => { try { ST = await api("/api/c3/google", { method: "POST", body: JSON.stringify({ credential: r.credential }) }); msg.g = ""; } catch (e) { msg.g = e.message; } render(); } }); window.google.accounts.id.renderButton(el("gBtn"), { theme: "outline", size: "large", text: "signin_with", width: 260 }); } catch (e) { msg.g = "Google sign-in could not load"; } };
@@ -594,6 +627,8 @@
     const sc = document.createElement("script"); sc.src = "https://accounts.google.com/gsi/client"; sc.async = true; sc.onload = draw; sc.onerror = () => { gisLoaded = false; msg.g = "Could not reach Google"; render(); }; document.head.appendChild(sc);
   }
   async function onClick(e) {
+    const pg = e.target.closest("[data-pg]"); if (pg) { page = pg.dataset.pg; render(); window.scrollTo(0, 0); return; }
+    if (e.target.id === "stBack") { page = null; open = null; render(); return; }
     const th = e.target.closest("[data-th]"); if (th) { window.applyTheme(th.dataset.th); render(); return; }
     if (e.target.id === "gOut") { ST = await api("/api/c3/google/out", { method: "POST", body: "{}" }); render(); return; }
     if (e.target.id === "stPf") { location.hash = "#proof"; return; }
@@ -608,6 +643,7 @@
   }
   let wired = false;
   window.c3SettingsShow = async function () {
+    page = null;
     if (!wired) { wired = true; el("stg").addEventListener("click", onClick); el("stg").addEventListener("change", e => { if (e.target.id === "alOn") { put({ alerts: { on: e.target.checked } }).catch(er => { msg.al = er.message; render(); }); } }); }
     try { ST = await api("/api/c3/settings"); } catch (e) { if (e && e.locked && window.showUnlock) window.showUnlock(); el("stg").innerHTML = `<div class="card"><p class="status err">${esc(e.message)}</p></div>`; return; }
     render();
