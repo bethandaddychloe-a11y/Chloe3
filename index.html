@@ -316,6 +316,9 @@ body.c3full main{padding:0}
 .c3s{background:none;border:0;font-size:24px;color:var(--muted);padding:6px 10px;cursor:pointer}
 #c3List{overflow-y:auto;flex:1}
 .c3ind{display:flex;gap:10px;padding:10px 0;font-size:15px;align-items:center}
+.xpCard{display:block;padding:12px 0;border-bottom:1px solid var(--line);color:var(--fg);text-decoration:none}.xpCard b{display:block;font-size:15px;line-height:1.35;font-weight:600}.xpCard .m{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;font-size:12px;color:var(--muted)}.xpCard .tg{background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:0 6px}.xpCard.soc{border-left:3px solid var(--accent);padding-left:10px}.pickBtn{display:flex;align-items:center;gap:12px;width:100%;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:10px 12px;color:var(--fg);font:inherit;text-align:left;cursor:pointer;margin-bottom:10px}.pickBtn b{display:block;font-size:17px}.pickBtn span.s{display:block;font-size:12px;color:var(--muted)}.pickBtn i{margin-left:auto;font-style:normal;opacity:.6}.pkTabs{display:flex;gap:6px;overflow-x:auto;margin:8px 0;scrollbar-width:none}.pkRow{display:flex;align-items:center;gap:12px;width:100%;background:none;border:0;border-bottom:1px solid var(--line);padding:10px 2px;color:var(--fg);font:inherit;text-align:left;cursor:pointer}.pkRow b{display:block}.pkRow span.s{display:block;font-size:12px;color:var(--muted)}.ic{flex:none;width:42px;height:42px;border-radius:50%;display:inline-grid;place-items:center;color:#fff;font:700 14px var(--font-mono,monospace);letter-spacing:-.5px;overflow:hidden;line-height:1}
+.ic.two{position:relative;background:none!important;overflow:visible;display:inline-block}.ic.two>span{position:absolute;width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-size:17px;border:2px solid var(--bg);box-sizing:content-box;margin:-2px}.ic.two>span:first-child{left:0;top:0}.ic.two>span:last-child{right:0;bottom:0}
+.ic.big{width:36px;height:36px}.ic.big.two>span{width:22px;height:22px;font-size:14px}
 .wl{display:flex;align-items:center;gap:12px;padding:12px 2px;border-bottom:1px solid var(--line);cursor:pointer}
 .wl .lg{flex:none;width:42px;height:42px;border-radius:50%;background:var(--accent);color:var(--bg);display:grid;place-items:center;font:700 12px var(--font-mono,monospace)}
 .wl .nm{flex:1;min-width:0}.wl .nm b{display:block;font-size:16px}.wl .nm span{display:block;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -377,6 +380,7 @@ body.c3full main{padding:0}
     <!-- SIGNAL -->
     <section class="view" id="v-signal" aria-label="Signal">
       <div class="card runbar">
+        <button type="button" class="pickBtn" id="sigPickBtn"></button>
         <div class="run-row">
           <button class="btn primary" id="runBtn" type="button">Run analysis</button>
           <label class="check"><input type="checkbox" id="evToday"> Major news today (CPI, NFP, FOMC)</label>
@@ -385,7 +389,11 @@ body.c3full main{padding:0}
       </div>
       <div class="card" id="ndxCal" hidden></div>
       <div id="signalOut"></div>
+      <div class="c3bs" id="sigSheet" hidden><div class="in" style="max-height:85vh"><h3>Choose what to analyse</h3><input class="inp" id="sigQ" type="search" placeholder="Search any symbol or name (AAPL, EURUSD, Oil, Bitcoin)" autocomplete="off"><div class="pkTabs" id="sigCats"></div><div id="sigRes"></div></div></div>
     </section>
+
+    <!-- EXPLORE -->
+    <section class="view" id="v-explore" aria-label="Explore"><div id="xpBox"></div></section>
 
     <!-- EVENTS -->
     <section class="view" id="v-events" aria-label="News events">
@@ -393,8 +401,9 @@ body.c3full main{padding:0}
       <div id="evUp">
       <div id="edgeAll"></div>
       <div class="sec-head" style="margin-bottom:6px"><h2 class="h-sec">Upcoming news</h2><button class="btn small" id="calReload" type="button">Refresh</button></div>
-      <p class="note" style="margin-bottom:10px">High and medium impact news for USD and JPY. Tap Analyse and Chloe 2 researches the event by itself, then gives BUY, SELL or WAIT for each pair. Quick mode takes a few seconds; Deep mode runs four research agents on the web and is slower. Every analysis you run before a release is saved to your Scorecard and checked automatically afterwards.</p>
+      <p class="note" style="margin-bottom:10px">Upcoming economic news for every major country (US, Euro zone, UK, Japan, Australia, New Zealand, Canada, Switzerland, China), with an impact and country filter. Tap Analyse and Chloe 2 researches the event by itself, then gives BUY, SELL or WAIT for each pair. Quick mode takes a few seconds; Deep mode runs four research agents on the web and is slower. Every analysis you run before a release is saved to your Scorecard and checked automatically afterwards.</p>
       <label class="check" style="margin-bottom:10px"><input type="checkbox" id="deepOn"> Deep web research (four agents, up to 90 seconds)</label>
+      <div id="evFilt"></div>
       <div id="calList"></div>
       <p class="status" id="calStatus" role="status"></p>
       <p class="foot">The odds are an AI estimate from web research, not a data feed. Prices spike both ways in the first minutes after a release, so read the call as the lean for the move after the spike. The calendar comes from a free weekly feed, so check the forecast before you trade it.</p>
@@ -463,7 +472,8 @@ body.c3full main{padding:0}
     <button class="tab" data-v="watch" type="button"><svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4z"/></svg>Watchlist</button>
     <button class="tab" data-v="chart" type="button"><svg viewBox="0 0 24 24"><path d="M6 4v16M6 8h-2v6h2M12 7v13M12 10h-2v5h2M18 3v14M18 6h-2v6h2"/></svg>Chart</button>
     <button class="tab" data-v="signal" type="button"><svg viewBox="0 0 24 24"><path d="M3 17l5-6 4 3 8-9"/></svg>Signal</button>
-    <button class="tab" data-v="events" type="button"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/></svg>News</button>
+    <button class="tab" data-v="explore" type="button"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/></svg>Explore</button>
+    <button class="tab" data-v="events" type="button"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/></svg>Events</button>
     <button class="tab" data-v="log" type="button"><svg viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h9"/></svg>Log</button>
     <button class="tab" data-v="settings" type="button"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg>Settings</button>
   </div></nav>
@@ -815,7 +825,7 @@ function analyze(key) {
   if (F.cot && Number.isFinite(F.cot.pct)) {
     const b = (F.cot.pct - 0.5) * 2, ab = Math.abs(b), sg = Math.sign(b);
     let c = ab <= 0.7 ? 0.5 * b : 0.35 * sg - 1.5 * (b - 0.7 * sg);
-    comps.push({ w: 0.3, s: clamp(c) * COTSIGN[key] }); ssrc.push("CFTC COT");
+    comps.push({ w: 0.3, s: clamp(c) * (COTSIGN[key] || 0) }); ssrc.push("CFTC COT");
     stxt.push(`Large speculators' futures positioning (COT, ${F.cot.date}) is at the ${Math.round(F.cot.pct * 100)}th percentile of the past year${ab > 0.7 ? ", a crowded trade that can reverse" : ""}`);
   }
   if (F.pcr != null && oc) {
@@ -965,7 +975,8 @@ async function run() {
     try { R.m5 = await getBrokerSeries(key === "NASDAQ" ? "USTEC" : key, "5min", 200); } catch (e) { if (e.locked) throw e; R.m5 = null; }
     jobs.forEach((j, i) => { if (j[0].startsWith("p:")) R.proxies[j[0].slice(2)] = got[i]; else R[j[0]] = (key === "NASDAQ" && ndx && !viaB[j[0]]) ? scaleRows(got[i], ndx.k) : got[i]; });
     setStatus("Reading macro, positioning and news feeds…");
-    const f = await loadFeeds(key); R.feeds = f; raw[key] = R; results[key] = analyze(key); if (results[key]) results[key].ranAt = Date.now(); autoTrackSniper(key);
+    const f = await loadFeeds(key); R.feeds = f; if (cfg.dyn) { const px = R.m15.at(-1).c, fxq = /^[A-Z]{6}$/.test(key) && /=X$/.test(cfg.y || ""); cfg.dec = px >= 1000 ? 1 : px >= 100 ? 2 : px >= 10 ? 3 : px >= 1 ? 4 : 5; if (fxq) { cfg.pip = px > 20 ? 0.01 : 0.0001; cfg.unit = "pips"; } else { cfg.pip = px * 0.0005; cfg.unit = "$"; } }
+    raw[key] = R; results[key] = analyze(key); if (results[key]) results[key].ranAt = Date.now(); autoTrackSniper(key);
     setStatus(`Updated. Last candle ${R.m15.at(-1).t} (data time). ` + feedsNote(f), false);
     if (pair === key) renderSignal();
   } catch (e) {
@@ -1027,10 +1038,11 @@ function renderSignal() {
     <div class="sec-head" style="margin-bottom:6px"><h2 class="h-sec">AI council</h2><span class="note">Votes weighted: technical 40, macro 25, liquidity 20, sentiment 15</span></div>${rows}
   </section>
   ${A.blocked ? `<section class="card" style="border-color:var(--warn)"><p class="note" style="color:var(--warn)"><b>Stand aside.</b> ${esc(A.blocked.cur)} ${esc(A.blocked.title)} ${A.blocked.mins >= 0 ? "lands in " + A.blocked.mins + " minutes" : "came out " + (-A.blocked.mins) + " minutes ago"}. The analysts would have said ${A.net > 0 ? "BUY" : "SELL"}, but price is too jumpy around big news, so this shows WAIT. Run again about 20 minutes after the release.</p></section>` : ""}
+  <section class="card" id="chartCard" aria-label="Chart"></section>
   <section class="card" id="edgeCard" aria-label="Upcoming news lean"></section>
   <section class="card" id="planCard" aria-label="Trade plan"></section>
   <p class="foot">Rule-based signals from price data. Conviction is a strength score, not a win rate, until your log proves otherwise. Not financial advice.</p>`;
-  renderPlan(); renderHitLine(); renderEdge(); loadEdge();
+  renderPlan(); renderHitLine(); chartSel = null; renderChart(); renderEdge(); loadEdge();
 }
 function driversCard(A) {
   const D = A.drv, bank = A.key === "GBPUSD" ? "Bank of England" : "Bank of Japan", bar = v => `<span class="${v > 0.15 ? "buy" : v < -0.15 ? "sell" : ""}">${v > 0.15 ? "pushes up" : v < -0.15 ? "pushes down" : "neutral"}</span>`;
@@ -1604,7 +1616,8 @@ function initAssistant() {
 const sgnOf = d => { d = String(d || "").toUpperCase(); return d === "BUY" ? 1 : d === "SELL" ? -1 : 0; };
 const hm = t => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const rel = ms => { const m = Math.round(ms / 60000), a = Math.abs(m), t = a < 60 ? a + "m" : a < 1440 ? Math.floor(a / 60) + "h " + (a % 60) + "m" : Math.floor(a / 1440) + "d " + Math.floor((a % 1440) / 60) + "h " + (a % 60) + "m"; return m < 0 ? t + " ago" : t; };
-const CTRY = { USD: "US", EUR: "EU", GBP: "UK", JPY: "JP", AUD: "AU", NZD: "NZ", CAD: "CA", CHF: "CH" };
+const CTRY = { USD: "US", EUR: "Euro zone", GBP: "UK", JPY: "Japan", AUD: "Australia", NZD: "New Zealand", CAD: "Canada", CHF: "Switzerland", CNY: "China", CNH: "China" };
+let evImp = "all", evCty = "all";
 const REL = { USD: ["XAUUSD", "BTCUSD", "NASDAQ"], EUR: [], GBP: [], JPY: [], AUD: [], NZD: [], CAD: [], CHF: [] };
 const RELX = Object.assign({}, REL, { EUR: ["XAUUSD", "NASDAQ"], GBP: ["XAUUSD", "NASDAQ"], JPY: ["XAUUSD", "NASDAQ"], CHF: ["XAUUSD", "NASDAQ"], USD: ["XAUUSD", "BTCUSD", "NASDAQ"] });   // pairs shown in a release's reaction table
 function evTag(t) {
@@ -1626,8 +1639,11 @@ async function loadCal() {
 }
 function renderCal() {
   if (!calData) return;
-  const now = Date.now(); calShown = (calData.events || []).filter(x => x.t > now - 3 * 3600000).slice(0, 30);
-  if (!calShown.length) { $("#calList").innerHTML = `<p class="note">No high or medium impact USD or JPY news in the feed right now.</p>`; return; }
+  const now = Date.now(), all = (calData.events || []).filter(x => x.t > now - 3 * 3600000);
+  const ctys = [...new Set(all.map(x => x.cur))].sort(), fl = $("#evFilt");
+  if (fl) fl.innerHTML = `<div class="seg" id="evImp" role="group" aria-label="Impact">${[["all", "All"], ["med", "Medium+"], ["high", "High"]].map(([k, n]) => `<button type="button" data-k="${k}" aria-pressed="${evImp === k}">${n}</button>`).join("")}</div><div class="pkTabs" id="evCty"><button type="button" class="c3chip" data-c="all" aria-pressed="${evCty === "all"}">All countries</button>${ctys.map(c => `<button type="button" class="c3chip" data-c="${c}" aria-pressed="${evCty === c}">${esc(CTRY[c] || c)}</button>`).join("")}</div>`;
+  calShown = all.filter(x => (evImp === "all" || (evImp === "med" ? x.impact !== "Low" : x.impact === "High")) && (evCty === "all" || x.cur === evCty)).slice(0, 120);
+  if (!calShown.length) { $("#calList").innerHTML = `<p class="note">No upcoming news matches this filter in the feed right now.</p>`; return; }
   $("#calList").innerHTML = calShown.map((x, i) => {
     const u = new Date(x.t), k = evKey(x), done = !!calCache[k] && !calCache[k].loading;
     const utc = u.toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "UTC", hour12: false }).replace(",", " at");
@@ -1775,6 +1791,7 @@ Reply with only JSON, no markdown: {"forecast":"","previous":"","odds":{"below":
   renderCal();
   const el = document.querySelector(`.news[data-i="${i}"]`); if (el) el.scrollIntoView({ block: "start", behavior: "smooth" });
 }
+$("#evFilt").onclick = e => { const k = e.target.closest("[data-k]"), c = e.target.closest("[data-c]"); if (k) evImp = k.dataset.k; else if (c) evCty = c.dataset.c; else return; renderCal(); };
 $("#calList").onclick = e => { const b = e.target.closest(".anBtn"); if (!b) return; const a = b.closest(".news"); if (a) analyseEvent(+a.dataset.i); };
 $("#deepOn").checked = !!store.get("c2.deep", false);
 $("#calReload").onclick = () => { calData = null; loadCal(); };
@@ -2146,7 +2163,7 @@ function renderProof() {
   const nb = $("#pfNew"); if (nb) twoTap(nb, async () => { try { await api("/api/bot/proof", { method: "POST", body: JSON.stringify({ action: "newver" }) }); await loadProof(); } catch (e) { alert(e.message || "Not saved"); } });
 }
 /* ---------- navigation ---------- */
-const VIEWS = ["settings","watch","chart","signal", "events", "trade", "assistant", "bot", "prop", "proof", "rank", "log"];
+const VIEWS = ["explore","settings","watch","chart","signal", "events", "trade", "assistant", "bot", "prop", "proof", "rank", "log"];
 function go(v) { if (location.hash !== "#" + v) location.hash = v; else show(); }
 function show() {
   const v = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "chart";
@@ -2159,6 +2176,8 @@ function show() {
   if (v === "bot") startBot(); else stopBot();
   if (v === "trade") startTrade(); else stopTrade();
   if (v === "proof") startProof(); else stopProof();
+  if (v === "signal") drawPickBtn();
+  if (v === "explore") window.c3ExploreShow && window.c3ExploreShow();
   if (v === "settings") window.c3SettingsShow && window.c3SettingsShow();
   if (v === "prop") renderProp();
   if (v === "rank") startRank(); else stopRank();
@@ -2167,7 +2186,50 @@ function show() {
 }
 window.addEventListener("hashchange", show);
 $("#tabs").onclick = e => { const b = e.target.closest(".tab"); if (b) go(b.dataset.v); };
+
+/* ---------- Chloe 3: analyse any instrument ---------- */
+const Y_BUILTIN = { "XAUUSD=X": "XAUUSD", "GC=F": "XAUUSD", "BTC-USD": "BTCUSD", "^NDX": "NASDAQ", "NQ=F": "NASDAQ", "QQQ": "NASDAQ" };
+const dynKey = y => Y_BUILTIN[y] || String(y).toUpperCase().replace(/=X$|=F$/, "").replace(/^\^/, "").replace(/-USD$/, "USD").replace(/[^A-Z0-9]/g, "");
+function ensurePair(y, name) {
+  const key = dynKey(y); if (PAIRS[key]) return key;
+  PAIRS[key] = { sub: name || key, sym: "yahoo:" + y, dec: 2, unit: "$", pip: 0.01, vpp: null, macro: {}, need: ["UUP"], dyn: true, y };
+  return key;
+}
+(store.get("c3.sig", []) || []).forEach(x => { try { ensurePair(x.y, x.name); } catch {} });
+function rememberPair(y, name) { const l = (store.get("c3.sig", []) || []).filter(x => x.y !== y); l.unshift({ y, name }); store.set("c3.sig", l.slice(0, 12)); }
+const NAMES0 = { XAUUSD: ["XAUUSD=X", "Gold"], BTCUSD: ["BTC-USD", "Bitcoin"], NASDAQ: ["^NDX", "Nasdaq 100"] };
+function drawPickBtn() {
+  const c = PAIRS[pair], y = c.y || (NAMES0[pair] || [pair])[0], b = $("#sigPickBtn"); if (!b) return;
+  b.innerHTML = `${window.c3Icon ? window.c3Icon(y, true) : ""}<div><b>${esc(pair)}</b><span class="s">${esc(c.sub)}</span></div><i>Change ▾</i>`;
+}
+let sigCat = "fav", sigCatalog = null, sigTimer = null;
+async function sigRender() {
+  const q = $("#sigQ").value.trim(), box = $("#sigRes"); let items = [];
+  const favs = (store.get("c3.fav", []) || []).map(f => ({ sym: f.sym, name: f.name }));
+  if (q) { try { items = (await api("/api/c3/search?q=" + encodeURIComponent(q))).results.map(r => ({ sym: r.sym, name: r.name })); } catch (e) { box.innerHTML = `<p class="note">${esc(e.message)}</p>`; return; } }
+  else if (sigCat === "fav") items = favs.length ? favs : [["XAUUSD=X", "Gold"], ["BTC-USD", "Bitcoin"], ["^NDX", "Nasdaq 100"]].map(([sym, name]) => ({ sym, name }));
+  else { if (!sigCatalog) { try { sigCatalog = (await api("/api/c3/catalog")).cats; } catch { sigCatalog = []; } } const c = sigCatalog.find(x => x.id === sigCat); items = c ? c.items : []; }
+  box.innerHTML = items.length ? items.map(i => `<button type="button" class="pkRow" data-y="${esc(i.sym)}" data-n="${esc(i.name)}">${window.c3Icon(i.sym, true)}<div><b>${esc(window.c3DispSym(i.sym))}</b><span class="s">${esc(i.name)}</span></div></button>`).join("") : `<p class="note">Nothing found.</p>`;
+}
+async function sigOpen() {
+  $("#sigSheet").hidden = false; $("#sigQ").value = "";
+  if (!sigCatalog) { try { sigCatalog = (await api("/api/c3/catalog")).cats; } catch { sigCatalog = []; } }
+  $("#sigCats").innerHTML = [["fav", "Favourites"], ...sigCatalog.map(c => [c.id, c.name])].map(([id, n]) => `<button type="button" class="c3chip" data-c="${id}" aria-pressed="${id === sigCat}">${esc(n)}</button>`).join("");
+  sigRender();
+}
+$("#sigPickBtn").onclick = sigOpen;
+$("#sigSheet").onclick = e => {
+  if (e.target.id === "sigSheet") { $("#sigSheet").hidden = true; return; }
+  const c = e.target.closest("[data-c]"); if (c) { sigCat = c.dataset.c; $("#sigQ").value = ""; $("#sigCats").querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(b === c))); sigRender(); return; }
+  const r = e.target.closest(".pkRow"); if (!r) return;
+  const key = ensurePair(r.dataset.y, r.dataset.n); if (PAIRS[key].dyn) rememberPair(r.dataset.y, r.dataset.n);
+  pair = key; store.set("c2.pair", pair); $("#sigSheet").hidden = true; drawPickBtn(); renderSignal();
+  const A = results[pair]; setStatus(A ? `Showing the last run. Candle ${A.lastT}.` : "Tap Run analysis to read " + PAIRS[pair].sub + ".");
+};
+$("#sigQ").oninput = () => { clearTimeout(sigTimer); sigTimer = setTimeout(sigRender, 350); };
+if (!PAIRS[pair]) pair = "XAUUSD";
 function drawPairs() {
+  drawPickBtn();
   $("#pairs").innerHTML = Object.keys(PAIRS).map(k => `<button class="pair" type="button" data-k="${k}" aria-pressed="${k === pair}">${k}</button>`).join("");
 }
 $("#pairs").onclick = e => { const b = e.target.closest(".pair"); if (!b) return; pair = b.dataset.k; store.set("c2.pair", pair); drawPairs(); renderSignal(); const A = results[pair]; setStatus(A ? `Showing the last run. Candle ${A.lastT}.` : "Reads D1, H4, H1 and M15 candles plus dollar and bond proxies."); };

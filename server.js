@@ -50,7 +50,15 @@ function readBody(req, limit = 200000) {
 /* ---------- candles: Twelve Data ---------- */
 const SYMBOLS = new Set(["XAU/USD", "BTC/USD", "EUR/USD", "GBP/USD", "USD/JPY", "USD/CHF", "USD/CAD", "AUD/USD", "NZD/USD", "EUR/JPY", "GBP/JPY", "EUR/GBP", "AUD/JPY", "XAG/USD", "ETH/USD", "QQQ", "UUP"]);
 const INTERVALS = new Set(["15min", "1h", "4h", "1day"]);
+const Y_IV = { "15min": "15m", "5min": "5m", "1h": "1h", "4h": "4h", "1day": "1d" };
+async function yahooSeries(symbol, interval, size) {
+  const tf = Y_IV[interval]; if (!tf) throw new Error("Unsupported interval");
+  const v = await c3Candles(symbol.slice(6), tf), n = Math.min(Math.max(+size || 100, 30), 500);
+  const f = t => new Date(t * 1000).toISOString().slice(0, 19).replace("T", " ");
+  return v.cs.slice(-n).map(c => ({ t: f(c[0]), o: c[1], h: c[2], l: c[3], c: c[4] }));
+}
 function series(symbol, interval, size, tz) {
+  if (/^yahoo:/.test(symbol || "")) return yahooSeries(symbol, interval, size);
   if (!SYMBOLS.has(symbol) || !INTERVALS.has(interval)) throw new Error("Unsupported symbol or interval");
   size = Math.min(Math.max(+size || 100, 30), 500); const utc = tz === "UTC";
   return cached(`s|${symbol}|${interval}|${size}|${utc ? "u" : ""}`, 300000, async () => {
@@ -230,7 +238,7 @@ let calMem = null, calFFFail = 0;
 function normEvents(list) {
   return (Array.isArray(list) ? list : []).filter(x => x && x.title && (x.date || x.time))
     .map(x => ({ title: String(x.title).slice(0, 80), cur: String(x.country || "").toUpperCase(), t: Date.parse(x.date || x.time), impact: /^high$/i.test(x.impact) ? "High" : /^medium$/i.test(x.impact) ? "Medium" : String(x.impact || ""), forecast: String(x.forecast || ""), previous: String(x.previous || "") }))
-    .filter(x => Number.isFinite(x.t) && CAL_CUR.includes(x.cur) && ["High", "Medium"].includes(x.impact))
+    .filter(x => Number.isFinite(x.t) && x.cur && ["High", "Medium", "Low"].includes(x.impact))
     .sort((a, b) => a.t - b.t);
 }
 async function fetchFF() {
@@ -751,6 +759,7 @@ async function newsEdge() {
   if (edge.sig && Date.now() - edge.at < 2 * 3600000) return edge.out;
   const cal = await calendar(), G = await edgeSignals(), now = Date.now(), evs = [];
   for (const ev of cal.events) {
+    if (ev.impact === "Low") continue;
     if (ev.t < now - 30 * 60000 || ev.t > now + 5 * 86400000) continue;
     let lean = null; try { lean = eventLean(ev, G); } catch {}
     if (lean) evs.push({ title: ev.title, cur: ev.cur, t: ev.t, impact: ev.impact, forecast: ev.forecast, previous: ev.previous, lean });
@@ -788,6 +797,65 @@ async function c3Candles(sym, tf) {
   const v = { sym, tf, name: m.longName || m.shortName || sym, type: m.instrumentType || "", exchange: m.fullExchangeName || m.exchangeName || "", currency: m.currency || "", price: m.regularMarketPrice, prevClose: m.chartPreviousClose, tz: m.exchangeTimezoneName || "UTC", gmtoffset: m.gmtoffset || 0, cs };
   c3Cache.set(key, { at: Date.now(), v });
   if (c3Cache.size > 200) c3Cache.delete(c3Cache.keys().next().value);
+  return v;
+}
+
+/* ---------- Chloe 3: Explore feed (free public sources: Google News RSS, Reddit and Bluesky where reachable) ---------- */
+const XP_TOPICS = [
+  ["markets", "Markets", "stock market OR forex OR Wall Street OR yields"],
+  ["banks", "Central banks", "Federal Reserve OR ECB OR \"Bank of England\" OR \"Bank of Japan\" OR interest rates"],
+  ["world", "World events", "war OR sanctions OR tariffs OR election OR geopolitics economy"],
+  ["energy", "Oil & energy", "oil prices OR OPEC OR natural gas"],
+  ["gold", "Gold & metals", "gold price OR silver OR copper"],
+  ["crypto", "Crypto", "bitcoin OR ethereum OR crypto regulation"]
+];
+const xpUnent = t => String(t || "").replace(/<!\[CDATA\[|\]\]>/g, "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, "\"").replace(/&#0?39;|&apos;/g, "'").replace(/<[^>]+>/g, "").trim();
+async function xpText(url, ms) {
+  const ac = new AbortController(), tm = setTimeout(() => ac.abort(), ms || 8000);
+  try { const r = await fetch(url, { signal: ac.signal, headers: { "user-agent": "Mozilla/5.0 (compatible; Chloe3/1.0)", accept: "application/rss+xml, application/xml, application/json, text/xml, */*" } }); if (!r.ok) throw new Error("HTTP " + r.status); return await r.text(); }
+  finally { clearTimeout(tm); }
+}
+function xpRss(xml, topic, kind) {
+  const out = []; const re = /<item>([\s\S]*?)<\/item>/g; let m;
+  while ((m = re.exec(xml)) && out.length < 25) {
+    const g = tag => { const x = new RegExp("<" + tag + "[^>]*>([\\s\\S]*?)</" + tag + ">").exec(m[1]); return x ? xpUnent(x[1]) : ""; };
+    let title = g("title"), src = g("source"); const t = Date.parse(g("pubDate"));
+    if (src && title.endsWith(" - " + src)) title = title.slice(0, -(src.length + 3));
+    const link = g("link"); if (!title || !/^https?:/.test(link)) continue;
+    out.push({ title: title.slice(0, 200), link, source: src || "Google News", t: Number.isFinite(t) ? t : 0, topic, kind: kind || "news" });
+  }
+  return out;
+}
+async function xpTopic(id) {
+  const tp = XP_TOPICS.find(x => x[0] === id); if (!tp) return [];
+  const xml = await xpText("https://news.google.com/rss/search?q=" + encodeURIComponent(tp[2] + " when:2d") + "&hl=en-US&gl=US&ceid=US:en");
+  return xpRss(xml, id, id === "world" ? "world" : "news");
+}
+async function xpSocial() {
+  const out = [], jobs = [];
+  for (const sr of ["Forex", "wallstreetbets", "CryptoCurrency", "economy"]) jobs.push(xpText(`https://www.reddit.com/r/${sr}/top/.rss?t=day`).then(x => {
+    const re = /<entry>([\s\S]*?)<\/entry>/g; let m, n = 0;
+    while ((m = re.exec(x)) && n < 6) { const tt = /<title>([\s\S]*?)<\/title>/.exec(m[1]), lk = /<link href="([^"]+)"/.exec(m[1]), dt = /<updated>([^<]+)</.exec(m[1]); if (tt && lk) { out.push({ title: xpUnent(tt[1]).slice(0, 200), link: lk[1], source: "r/" + sr, t: dt ? Date.parse(dt[1]) : 0, topic: "social", kind: "social" }); n++; } }
+  }).catch(() => {}));
+  jobs.push(getJson("https://public.api.bsky.app/xrpc/app.bsky.feed.searchPosts?q=" + encodeURIComponent("markets OR forex OR fed OR bitcoin") + "&sort=latest&limit=20", C3_UA).then(j => {
+    for (const p of (j && j.posts) || []) { const txt = p.record && p.record.text; if (!txt) continue; const id = String(p.uri || "").split("/").pop(); out.push({ title: txt.replace(/\s+/g, " ").slice(0, 240), link: `https://bsky.app/profile/${p.author && p.author.handle}/post/${id}`, source: "Bluesky @" + (p.author && p.author.handle || ""), t: Date.parse(p.record.createdAt) || 0, topic: "social", kind: "social" }); }
+  }).catch(() => {}));
+  await Promise.all(jobs); return out;
+}
+const xpCache = new Map();
+async function c3Explore(topic) {
+  topic = XP_TOPICS.some(x => x[0] === topic) || topic === "social" ? topic : "all";
+  const hit = xpCache.get(topic); if (hit && Date.now() - hit.at < 300000) return hit.v;
+  let parts = [], fails = 0;
+  const ids = topic === "all" ? XP_TOPICS.map(x => x[0]) : topic === "social" ? [] : [topic];
+  const rs = await Promise.all(ids.map(i => xpTopic(i).catch(() => { fails++; return []; })));
+  rs.forEach(r => { parts = parts.concat(r); });
+  let social = false;
+  if (topic === "all" || topic === "social") { const so = await xpSocial().catch(() => []); social = so.length > 0; parts = parts.concat(so); }
+  const seen = new Set(); parts = parts.filter(x => { const k = x.title.toLowerCase().slice(0, 60); if (seen.has(k)) return false; seen.add(k); return true; }).sort((a, b) => b.t - a.t).slice(0, 80);
+  const v = { topics: XP_TOPICS.map(x => ({ id: x[0], name: x[1] })), items: parts, social, fails, at: Date.now() };
+  if (parts.length) xpCache.set(topic, { at: Date.now(), v });
+  if (!parts.length) throw new Error("Could not reach the news sources right now. Try again in a minute.");
   return v;
 }
 const c3QCache = new Map();
@@ -837,6 +905,7 @@ async function api(req, res, u) {
   if (E.ACCESS_KEY && !same(req.headers["x-access"] || "", E.ACCESS_KEY)) return send(res, 401, { error: "locked" });
   if (p === "/api/ping") return send(res, 200, { ok: true });
   if (p === "/api/c3/candles") return send(res, 200, await c3Candles(q.get("sym"), q.get("tf") || "1h"));
+  if (p === "/api/c3/explore") return send(res, 200, await c3Explore(q.get("topic")));
   if (p === "/api/c3/search") return send(res, 200, { results: await c3Search(q.get("q")) });
   if (p === "/api/c3/quotes") { const list = String(u.searchParams.get("syms") || "").split(",").slice(0, 30); const out = await Promise.all(list.map(c3Quote)); return send(res, 200, { quotes: out.filter(Boolean) }); }
   if (p === "/api/c3/settings" || p === "/api/c3/test" || p.startsWith("/api/c3/google") || p === "/api/c3/alert-test") { try { const r = await c3Settings(req, res, u); if (r !== undefined) return r; } catch (e) { return send(res, 400, { error: e.message }); } return; }

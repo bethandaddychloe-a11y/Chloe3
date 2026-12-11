@@ -504,11 +504,32 @@
   function ensureMount() { if (!mounted && LW) { mounted = true; mount(); } }
   /* ---------- watchlist ---------- */
   let wlQ = {}, wlEditing = false, wlTimer = null, wlOn = false;
-  const logoText = s => s.replace(/=F$|-USD$|=X$|^\^/g, "").slice(0, 4);
+  const logoText = s => s.replace(/=F$|-USD$|=X$|^\^/g, "").slice(0, 8);
+  const FLAG = { USD: "🇺🇸", EUR: "🇪🇺", GBP: "🇬🇧", JPY: "🇯🇵", AUD: "🇦🇺", NZD: "🇳🇿", CAD: "🇨🇦", CHF: "🇨🇭", CNY: "🇨🇳", CNH: "🇨🇳", HKD: "🇭🇰", SGD: "🇸🇬", SEK: "🇸🇪", NOK: "🇳🇴", DKK: "🇩🇰", MXN: "🇲🇽", ZAR: "🇿🇦", TRY: "🇹🇷", INR: "🇮🇳", BRL: "🇧🇷", PLN: "🇵🇱", KRW: "🇰🇷", RUB: "🇷🇺", ILS: "🇮🇱", THB: "🇹🇭", UGX: "🇺🇬", KES: "🇰🇪", NGN: "🇳🇬" };
+  const COIN = { BTC: ["#f7931a", "₿"], ETH: ["#627eea", "Ξ"], SOL: ["#9945ff", "S"], XRP: ["#23292f", "X"], BNB: ["#f3ba2f", "B"], DOGE: ["#c2a633", "Ð"], ADA: ["#0033ad", "₳"], AVAX: ["#e84142", "A"], LINK: ["#2a5ada", "L"], LTC: ["#345d9d", "Ł"], DOT: ["#e6007a", "●"], MATIC: ["#8247e5", "M"], TRX: ["#eb0029", "T"], SHIB: ["#e4491c", "S"] };
+  const BRAND = { AAPL: "#555555", MSFT: "#00a4ef", NVDA: "#76b900", TSLA: "#e31937", AMZN: "#ff9900", GOOGL: "#4285f4", GOOG: "#4285f4", META: "#0866ff", NFLX: "#e50914", AMD: "#ed1c24", PLTR: "#101010", COIN: "#0052ff", MSTR: "#d9232e", XOM: "#ed1b2d", CVX: "#0054a4", INTC: "#0071c5", DIS: "#113ccf", BA: "#1d439c", JPM: "#117aca", V: "#1a1f71", MA: "#eb001b", KO: "#f40009", NKE: "#111111", UBER: "#111111", PYPL: "#003087", SPY: "#c0392b", QQQ: "#0a8dc6" };
+  const IDXF = { "^NDX": "🇺🇸", "^GSPC": "🇺🇸", "^DJI": "🇺🇸", "^RUT": "🇺🇸", "^VIX": "🇺🇸", "^IXIC": "🇺🇸", "NQ=F": "🇺🇸", "ES=F": "🇺🇸", "YM=F": "🇺🇸", "RTY=F": "🇺🇸", "^FTSE": "🇬🇧", "^GDAXI": "🇩🇪", "^FCHI": "🇫🇷", "^N225": "🇯🇵", "^HSI": "🇭🇰", "^STOXX50E": "🇪🇺", "^AXJO": "🇦🇺", "^BSESN": "🇮🇳", "^GSPTSE": "🇨🇦" };
+  const MET = { "GC=F": ["#d4a017", "Au"], "SI=F": ["#9aa4ad", "Ag"], "HG=F": ["#b87333", "Cu"], "PL=F": ["#6c7a89", "Pt"], "PA=F": ["#5b6b7a", "Pd"], "XAUUSD=X": ["#d4a017", "Au"], "XAGUSD=X": ["#9aa4ad", "Ag"] };
+  const ENG = { "CL=F": ["#1c1c1c", "🛢️"], "BZ=F": ["#1c1c1c", "🛢️"], "NG=F": ["#1565c0", "🔥"], "HO=F": ["#8d4b1f", "⛽"], "RB=F": ["#2e7d32", "⛽"] };
+  function hue(s) { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 360; return `hsl(${h},55%,42%)`; }
+  function c3Icon(sym, big) {
+    const a = String(sym || ""), u = a.toUpperCase(), z = big ? "ic big" : "ic", one = (bg, inner, fs) => `<span class="${z}" style="background:${bg}${fs ? ";font-size:" + fs : ""}">${inner}</span>`;
+    const fx = /^([A-Z]{3})([A-Z]{3})=X$/.exec(u);
+    if (MET[u]) return one(MET[u][0], MET[u][1]);
+    if (fx) return `<span class="${z} two"><span style="background:#2a2e39">${FLAG[fx[1]] || fx[1][0]}</span><span style="background:#2a2e39">${FLAG[fx[2]] || fx[2][0]}</span></span>`;
+    const cr = /^([A-Z0-9]{2,6})-USD$/.exec(u); if (cr) { const c = COIN[cr[1]]; return one(c ? c[0] : hue(cr[1]), c ? c[1] : cr[1][0], "20px"); }
+    if (ENG[u]) return one(ENG[u][0], ENG[u][1], "20px");
+    if (IDXF[u]) return one("#2a2e39", IDXF[u], "22px");
+    if (/=F$/.test(u)) return one(hue(u), logoText(a).slice(0, 2));
+    const t = logoText(a).slice(0, 4); return one(BRAND[u] || hue(u), t, t.length > 3 ? "11px" : "14px");
+  }
+  window.c3Icon = c3Icon;
+  const dispSym = s => { const u = String(s).toUpperCase(); const fx = /^([A-Z]{3})([A-Z]{3})=X$/.exec(u); if (fx) return fx[1] + fx[2]; return logoText(s); };
+  window.c3DispSym = dispSym;
   window.c3WatchRender = function () {
     const box = document.getElementById("wlList"); if (!box) return;
     box.innerHTML = S.fav.map(f => { const q = wlQ[f.sym], pr = q ? q.price : null, ch = q && q.prev ? pr - q.prev : null, pc = ch != null ? ch / q.prev * 100 : null, up = ch >= 0, d = pr != null ? precisionOf(pr) : 2;
-      return `<div class="wl" data-sym="${esc(f.sym)}" data-name="${esc(f.name)}"><div class="lg">${esc(logoText(f.sym))}</div><div class="nm"><b>${esc(logoText(f.sym))}</b><span>${esc(f.name)}</span></div><div class="pr">${pr != null ? pr.toLocaleString("en", { minimumFractionDigits: d, maximumFractionDigits: d }) : "…"}${ch != null ? `<span style="color:var(--${up ? "buy" : "sell"})">${(up ? "+" : "") + ch.toFixed(d)} &nbsp;${(up ? "+" : "") + pc.toFixed(2)}%</span>` : ""}</div>${wlEditing ? `<button type="button" class="rm" data-rm="1" aria-label="Remove">✕</button>` : ""}</div>`; }).join("");
+      return `<div class="wl" data-sym="${esc(f.sym)}" data-name="${esc(f.name)}">${c3Icon(f.sym)}<div class="nm"><b>${esc(dispSym(f.sym))}</b><span>${esc(f.name)}</span></div><div class="pr">${pr != null ? pr.toLocaleString("en", { minimumFractionDigits: d, maximumFractionDigits: d }) : "…"}${ch != null ? `<span style="color:var(--${up ? "buy" : "sell"})">${(up ? "+" : "") + ch.toFixed(d)} &nbsp;${(up ? "+" : "") + pc.toFixed(2)}%</span>` : ""}</div>${wlEditing ? `<button type="button" class="rm" data-rm="1" aria-label="Remove">✕</button>` : ""}</div>`; }).join("");
     document.getElementById("wlNote").textContent = S.fav.length ? "" : "Nothing here yet. Tap Add symbol to pick instruments.";
     document.getElementById("wlEdit").textContent = wlEditing ? "Done" : "Edit";
   };
@@ -917,4 +938,36 @@
   }
   window.c3Analyse = run;
   window.c3AnalyseEngine = analyse; window.c3AnalyseEngine.pivots = pivots; window.c3AnalyseEngine.structure = structure;
+})();
+
+
+/* ---------- Explore tab: news, world events and social posts that can move markets ---------- */
+(function () {
+  "use strict";
+  const el = id => document.getElementById(id);
+  const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  let topic = "all", data = null, busy = false, err = "";
+  const ago = t => { if (!t) return ""; const m = Math.round((Date.now() - t) / 60000); return m < 1 ? "just now" : m < 60 ? m + " min ago" : m < 1440 ? Math.round(m / 60) + " h ago" : Math.round(m / 1440) + " d ago"; };
+  const TN = { markets: "Markets", banks: "Central banks", world: "World", energy: "Energy", gold: "Metals", crypto: "Crypto", social: "Social" };
+  function draw() {
+    const box = el("xpBox"); if (!box) return;
+    const chips = [["all", "All"], ["markets", "Markets"], ["banks", "Central banks"], ["world", "World events"], ["energy", "Oil & energy"], ["gold", "Gold & metals"], ["crypto", "Crypto"], ["social", "Social"]];
+    let body = "";
+    if (busy && !data) body = `<p class="note">Loading the latest headlines…</p>`;
+    else if (err) body = `<p class="status err">${esc(err)}</p>`;
+    else if (data) {
+      const items = data.items || [];
+      body = items.length ? items.map(i => `<a class="xpCard${i.kind === "social" ? " soc" : ""}" href="${esc(i.link)}" target="_blank" rel="noopener"><b>${esc(i.title)}</b><div class="m"><span>${esc(i.source)}</span><span>${esc(ago(i.t))}</span><span class="tg">${esc(TN[i.topic] || i.topic)}</span></div></a>`).join("") : `<p class="note">Nothing found for this topic yet.</p>`;
+      if ((topic === "all" || topic === "social") && !data.social) body = `<p class="note">Social posts could not be reached right now (Reddit and Bluesky sometimes block servers), so this shows news only.</p>` + body;
+    }
+    box.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between"><h2 class="h-sec" style="margin:0">Explore</h2><button type="button" class="c3chip" id="xpRef">${busy ? "Loading…" : "Refresh"}</button></div>
+      <div class="pkTabs" id="xpTabs">${chips.map(([k, n]) => `<button type="button" class="c3chip" data-k="${k}" aria-pressed="${topic === k}">${n}</button>`).join("")}</div>${body}
+      <p class="foot">Headlines come from Google News and public Reddit and Bluesky posts. X (Twitter) posts need a paid X account key, so they are not included. A headline is a reason to look at the chart, not a trade signal.</p>`;
+  }
+  async function load(force) {
+    if (busy) return; busy = true; err = ""; draw();
+    try { data = await window.api("/api/c3/explore?topic=" + topic); } catch (e) { err = e.locked ? "Enter your access code first." : e.message; if (e.locked && window.showUnlock) window.showUnlock(); }
+    busy = false; draw();
+  }
+  window.c3ExploreShow = function () { if (!el("xpBox").dataset.w) { el("xpBox").dataset.w = 1; el("xpBox").addEventListener("click", e => { const k = e.target.closest("[data-k]"); if (k) { topic = k.dataset.k; data = null; load(); return; } if (e.target.id === "xpRef") { data = null; load(true); } }); } if (!data || Date.now() - data.at > 300000) load(); else draw(); };
 })();
