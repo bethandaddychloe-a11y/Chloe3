@@ -227,10 +227,11 @@
     ctx.restore();
     if (S.pending) drawPending(plotW);
   }
-  function label(txt, x, y, color, align) { ctx.font = "11px ui-monospace, Menlo, monospace"; ctx.textAlign = align || "left"; ctx.textBaseline = "middle"; const w = ctx.measureText(txt).width + 8; const lx = align === "right" ? x - w : x; ctx.fillStyle = css("--bg") + "cc"; ctx.fillRect(lx, y - 8, w, 16); ctx.fillStyle = color; ctx.fillText(txt, align === "right" ? x - 4 : x + 4, y); }
+  let LFS = 11;
+  function label(txt, x, y, color, align) { ctx.font = LFS + "px ui-monospace, Menlo, monospace"; ctx.textAlign = align || "left"; ctx.textBaseline = "middle"; const w = ctx.measureText(txt).width + 8; const lx = align === "right" ? x - w : x; ctx.fillStyle = css("--bg") + "cc"; ctx.fillRect(lx, y - 8, w, 16); ctx.fillStyle = color; ctx.fillText(txt, align === "right" ? x - 4 : x + 4, y); }
   const H0 = () => cv.height / (window.devicePixelRatio || 1);
   function drawOne(d, plotW, sel) {
-    const g = geom(d); if (!g) return; const col = d.color || COLORS[d.type] || "#4cb7ff"; ctx.lineWidth = sel ? 2.5 : 1.6; ctx.strokeStyle = col; ctx.fillStyle = col; ctx.setLineDash(d.dash ? [6, 4] : []);
+    const g = geom(d); if (!g) return; const col = d.color || COLORS[d.type] || "#4cb7ff"; const LW0 = d.lw || 1.6; ctx.lineWidth = sel ? LW0 + 1 : LW0; ctx.strokeStyle = col; ctx.fillStyle = col; LFS = d.fs || 11; const fa = def => (d.fa != null ? d.fa : def), ls = d.ls != null ? d.ls : d.dash ? 1 : 0, dashArr = ls === 1 ? [LW0 * 4 + 2, LW0 * 2 + 2] : ls === 2 ? [LW0, LW0 * 2 + 2] : []; ctx.setLineDash(dashArr);
     if (d.type === "trend" || d.type === "ray") {
       let { a, b } = g; if (d.type === "ray") { const dx = b.x - a.x, dy = b.y - a.y; if (Math.abs(dx) > 0.01) { const k = (plotW + 50 - a.x) / dx; b = { x: a.x + dx * k, y: a.y + dy * k }; } }
       ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); if (d.label) label(d.label, a.x + 4, a.y - 12, col);
@@ -239,7 +240,7 @@
       label((d.label ? d.label + " " : "") + d.pts[0].p.toFixed(precisionOf(d.pts[0].p)), plotW, g.y - 9, col, "right");
     } else if (d.type === "rect") {
       const x = Math.min(g.a.x, g.b.x), y = Math.min(g.a.y, g.b.y), w = Math.abs(g.a.x - g.b.x), h = Math.abs(g.a.y - g.b.y);
-      ctx.globalAlpha = 0.16; ctx.fillRect(x, y, w, h); ctx.globalAlpha = 1; ctx.strokeRect(x, y, w, h); if (d.label) label(d.label, x + 2, y + 10, col);
+      ctx.globalAlpha = fa(0.16); ctx.fillRect(x, y, w, h); ctx.globalAlpha = 1; ctx.strokeRect(x, y, w, h); if (d.label) label(d.label, x + 2, y + 10, col);
     } else if (d.type === "fib") {
       const p1 = d.pts[0].p, p2 = d.pts[1].p, xs = Math.min(g.a.x, g.b.x), xe = plotW;
       let prevY = null;
@@ -252,7 +253,7 @@
     } else if (d.type === "extended" || d.type === "arrow" || d.type === "measure") {
       const { a, b } = g; let a2 = a, b2 = b;
       if (d.type === "extended") { const dx = b.x - a.x, dy = b.y - a.y, L = Math.hypot(dx, dy) || 1, k = (plotW + 2000) / L; a2 = { x: a.x - dx * k, y: a.y - dy * k }; b2 = { x: b.x + dx * k, y: b.y + dy * k }; }
-      if (d.type === "measure") { const up = d.pts[1].p >= d.pts[0].p, mc = up ? css("--buy") : css("--sell"); ctx.fillStyle = mc; ctx.strokeStyle = mc; ctx.globalAlpha = 0.14; ctx.fillRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y)); ctx.globalAlpha = 1; }
+      if (d.type === "measure") { const up = d.pts[1].p >= d.pts[0].p, mc = d.uc ? col : (up ? css("--buy") : css("--sell")); ctx.fillStyle = mc; ctx.strokeStyle = mc; ctx.globalAlpha = fa(0.14); ctx.fillRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y)); ctx.globalAlpha = 1; }
       ctx.beginPath(); ctx.moveTo(a2.x, a2.y); ctx.lineTo(b2.x, b2.y); ctx.stroke();
       if (d.type === "arrow" || d.type === "measure") { const an = Math.atan2(b.y - a.y, b.x - a.x); ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(b.x - 12 * Math.cos(an - 0.45), b.y - 12 * Math.sin(an - 0.45)); ctx.lineTo(b.x - 12 * Math.cos(an + 0.45), b.y - 12 * Math.sin(an + 0.45)); ctx.closePath(); ctx.fill(); }
       if (d.type === "measure") { const dp = d.pts[1].p - d.pts[0].p, pc = dp / d.pts[0].p * 100, bars = Math.round((d.pts[1].t - d.pts[0].t) / (TFSEC[S.tf] || 60)), sec = Math.abs(d.pts[1].t - d.pts[0].t), dur = sec >= 86400 ? (sec / 86400).toFixed(1) + " d" : sec >= 3600 ? (sec / 3600).toFixed(1) + " h" : Math.round(sec / 60) + " min"; label(`${dp >= 0 ? "+" : ""}${dp.toFixed(precisionOf(d.pts[0].p))} (${pc >= 0 ? "+" : ""}${pc.toFixed(2)}%)  ${bars} bars, ${dur}`, (a.x + b.x) / 2, Math.min(a.y, b.y) - 10, css("--fg"), "center"); }
@@ -261,16 +262,16 @@
     } else if (d.type === "cross") { ctx.beginPath(); ctx.moveTo(g.a.x, 0); ctx.lineTo(g.a.x, H0()); ctx.moveTo(0, g.a.y); ctx.lineTo(plotW, g.a.y); ctx.stroke();
     } else if (d.type === "arrowUp" || d.type === "arrowDn") { const up = d.type === "arrowUp", x = g.a.x, y = g.a.y, s0 = up ? 1 : -1; ctx.fillStyle = up ? css("--buy") : css("--sell"); ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - 11, y + 18 * s0); ctx.lineTo(x - 4, y + 18 * s0); ctx.lineTo(x - 4, y + 34 * s0); ctx.lineTo(x + 4, y + 34 * s0); ctx.lineTo(x + 4, y + 18 * s0); ctx.lineTo(x + 11, y + 18 * s0); ctx.closePath(); ctx.fill();
     } else if (d.type === "brush") { ctx.lineJoin = "round"; ctx.lineCap = "round"; ctx.beginPath(); g.L.forEach((q, i) => i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y)); ctx.stroke();
-    } else if (d.type === "ellipse") { const cx = (g.a.x + g.b.x) / 2, cy = (g.a.y + g.b.y) / 2, rx = Math.abs(g.a.x - g.b.x) / 2, ry = Math.abs(g.a.y - g.b.y) / 2; ctx.beginPath(); ctx.ellipse(cx, cy, Math.max(rx, 1), Math.max(ry, 1), 0, 0, 7); ctx.globalAlpha = 0.14; ctx.fill(); ctx.globalAlpha = 1; ctx.stroke();
-    } else if (d.type === "triangle") { ctx.beginPath(); ctx.moveTo(g.a.x, g.a.y); ctx.lineTo(g.b.x, g.b.y); ctx.lineTo(g.c.x, g.c.y); ctx.closePath(); ctx.globalAlpha = 0.14; ctx.fill(); ctx.globalAlpha = 1; ctx.stroke();
-    } else if (d.type === "channel") { const { a, b, c } = g, dx = b.x - a.x, yAt = Math.abs(dx) < 0.01 ? a.y : a.y + (b.y - a.y) * (c.x - a.x) / dx, off = c.y - yAt; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); ctx.beginPath(); ctx.moveTo(a.x, a.y + off); ctx.lineTo(b.x, b.y + off); ctx.stroke(); ctx.globalAlpha = 0.1; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.lineTo(b.x, b.y + off); ctx.lineTo(a.x, a.y + off); ctx.closePath(); ctx.fill(); ctx.globalAlpha = 1; ctx.setLineDash([5, 4]); ctx.beginPath(); ctx.moveTo(a.x, a.y + off / 2); ctx.lineTo(b.x, b.y + off / 2); ctx.stroke();
-    } else if (d.type === "prange") { const x1 = Math.min(g.a.x, g.b.x), w = Math.abs(g.a.x - g.b.x), up = d.pts[1].p >= d.pts[0].p, mc = up ? css("--buy") : css("--sell"); ctx.fillStyle = mc; ctx.strokeStyle = mc; ctx.globalAlpha = 0.16; ctx.fillRect(x1, Math.min(g.a.y, g.b.y), w, Math.abs(g.a.y - g.b.y)); ctx.globalAlpha = 1; ctx.strokeRect(x1, Math.min(g.a.y, g.b.y), w, Math.abs(g.a.y - g.b.y)); const dp = d.pts[1].p - d.pts[0].p; label(`${dp >= 0 ? "+" : ""}${dp.toFixed(precisionOf(d.pts[0].p))} (${(dp / d.pts[0].p * 100).toFixed(2)}%)`, x1 + w / 2, (g.a.y + g.b.y) / 2, css("--fg"), "center");
-    } else if (d.type === "drange") { const x1 = Math.min(g.a.x, g.b.x), x2 = Math.max(g.a.x, g.b.x), bars = Math.round(Math.abs(d.pts[1].t - d.pts[0].t) / (TFSEC[S.tf] || 60)), sec = Math.abs(d.pts[1].t - d.pts[0].t), dur = sec >= 86400 ? (sec / 86400).toFixed(1) + " d" : sec >= 3600 ? (sec / 3600).toFixed(1) + " h" : Math.round(sec / 60) + " min"; ctx.globalAlpha = 0.12; ctx.fillRect(x1, 0, x2 - x1, H0()); ctx.globalAlpha = 1; ctx.beginPath(); ctx.moveTo(x1, 0); ctx.lineTo(x1, H0()); ctx.moveTo(x2, 0); ctx.lineTo(x2, H0()); ctx.stroke(); label(`${bars} bars, ${dur}`, (x1 + x2) / 2, 40, css("--fg"), "center");
+    } else if (d.type === "ellipse") { const cx = (g.a.x + g.b.x) / 2, cy = (g.a.y + g.b.y) / 2, rx = Math.abs(g.a.x - g.b.x) / 2, ry = Math.abs(g.a.y - g.b.y) / 2; ctx.beginPath(); ctx.ellipse(cx, cy, Math.max(rx, 1), Math.max(ry, 1), 0, 0, 7); ctx.globalAlpha = fa(0.14); ctx.fill(); ctx.globalAlpha = 1; ctx.stroke();
+    } else if (d.type === "triangle") { ctx.beginPath(); ctx.moveTo(g.a.x, g.a.y); ctx.lineTo(g.b.x, g.b.y); ctx.lineTo(g.c.x, g.c.y); ctx.closePath(); ctx.globalAlpha = fa(0.14); ctx.fill(); ctx.globalAlpha = 1; ctx.stroke();
+    } else if (d.type === "channel") { const { a, b, c } = g, dx = b.x - a.x, yAt = Math.abs(dx) < 0.01 ? a.y : a.y + (b.y - a.y) * (c.x - a.x) / dx, off = c.y - yAt; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); ctx.beginPath(); ctx.moveTo(a.x, a.y + off); ctx.lineTo(b.x, b.y + off); ctx.stroke(); ctx.globalAlpha = fa(0.1); ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.lineTo(b.x, b.y + off); ctx.lineTo(a.x, a.y + off); ctx.closePath(); ctx.fill(); ctx.globalAlpha = 1; ctx.setLineDash([5, 4]); ctx.beginPath(); ctx.moveTo(a.x, a.y + off / 2); ctx.lineTo(b.x, b.y + off / 2); ctx.stroke();
+    } else if (d.type === "prange") { const x1 = Math.min(g.a.x, g.b.x), w = Math.abs(g.a.x - g.b.x), up = d.pts[1].p >= d.pts[0].p, mc = d.uc ? col : (up ? css("--buy") : css("--sell")); ctx.fillStyle = mc; ctx.strokeStyle = mc; ctx.globalAlpha = fa(0.16); ctx.fillRect(x1, Math.min(g.a.y, g.b.y), w, Math.abs(g.a.y - g.b.y)); ctx.globalAlpha = 1; ctx.strokeRect(x1, Math.min(g.a.y, g.b.y), w, Math.abs(g.a.y - g.b.y)); const dp = d.pts[1].p - d.pts[0].p; label(`${dp >= 0 ? "+" : ""}${dp.toFixed(precisionOf(d.pts[0].p))} (${(dp / d.pts[0].p * 100).toFixed(2)}%)`, x1 + w / 2, (g.a.y + g.b.y) / 2, css("--fg"), "center");
+    } else if (d.type === "drange") { const x1 = Math.min(g.a.x, g.b.x), x2 = Math.max(g.a.x, g.b.x), bars = Math.round(Math.abs(d.pts[1].t - d.pts[0].t) / (TFSEC[S.tf] || 60)), sec = Math.abs(d.pts[1].t - d.pts[0].t), dur = sec >= 86400 ? (sec / 86400).toFixed(1) + " d" : sec >= 3600 ? (sec / 3600).toFixed(1) + " h" : Math.round(sec / 60) + " min"; ctx.globalAlpha = fa(0.12); ctx.fillRect(x1, 0, x2 - x1, H0()); ctx.globalAlpha = 1; ctx.beginPath(); ctx.moveTo(x1, 0); ctx.lineTo(x1, H0()); ctx.moveTo(x2, 0); ctx.lineTo(x2, H0()); ctx.stroke(); label(`${bars} bars, ${dur}`, (x1 + x2) / 2, 40, css("--fg"), "center");
     } else if (d.type === "text") {
       label(d.text || "Text", g.a.x, g.a.y, col);
     } else if (d.type === "long" || d.type === "short") {
       const x = g.x1, w = g.x2 - g.x1, buy = d.type === "long", e = d.pts[0].p, reward = Math.abs(d.tp - e), risk = Math.abs(e - d.sl), rr = risk > 0 ? reward / risk : 0;
-      ctx.globalAlpha = 0.22; ctx.fillStyle = css("--buy"); ctx.fillRect(x, Math.min(g.ye, g.yt), w, Math.abs(g.yt - g.ye)); ctx.fillStyle = css("--sell"); ctx.fillRect(x, Math.min(g.ye, g.ys), w, Math.abs(g.ys - g.ye)); ctx.globalAlpha = 1;
+      ctx.globalAlpha = fa(0.22); ctx.fillStyle = css("--buy"); ctx.fillRect(x, Math.min(g.ye, g.yt), w, Math.abs(g.yt - g.ye)); ctx.fillStyle = css("--sell"); ctx.fillRect(x, Math.min(g.ye, g.ys), w, Math.abs(g.ys - g.ye)); ctx.globalAlpha = 1;
       ctx.setLineDash([]); ctx.strokeStyle = css("--fg"); ctx.lineWidth = 1.2; ctx.beginPath(); ctx.moveTo(x, g.ye); ctx.lineTo(x + w, g.ye); ctx.stroke();
       const pr = precisionOf(e), pc = v => ((v - e) / e * 100 * (buy ? 1 : -1)).toFixed(2) + "%";
       label(`${buy ? "Buy" : "Sell"} ${e.toFixed(pr)}  RR ${rr.toFixed(2)}`, x, g.ye, css("--fg"));
@@ -278,11 +279,11 @@
       label(`SL ${d.sl.toFixed(pr)} (${pc(d.sl)})`, x, g.ys + (d.sl > e ? -9 : 9), css("--sell"));
       if (d.res) label(d.res, x + w, g.ye, css("--fg"), "right");
     }
-    ctx.setLineDash([]);
+    ctx.setLineDash([]); LFS = 11;
     if (sel) for (const h of handles(d)) { ctx.beginPath(); ctx.arc(h.x, h.y, 7, 0, 7); ctx.fillStyle = css("--bg"); ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = css("--accent"); ctx.stroke(); }
   }
   function handles(d) {
-    const g = geom(d); if (!g) return [];
+    const g = geom(d); if (!g || d.locked) return [];
     if (d.type === "brush") return [];
     if (THREE[d.type]) return [{ k: "a", x: g.a.x, y: g.a.y }, { k: "b", x: g.b.x, y: g.b.y }, { k: "c", x: g.c.x, y: g.c.y }];
     if (ONE_PT[d.type]) return [{ k: "a", x: g.a.x, y: g.a.y }];
@@ -330,7 +331,7 @@
     if (S.sel) {
       const hs = handles(S.sel); let h = null; for (const q of hs) if (Math.hypot(q.x - pos.x, q.y - pos.y) < 22) { h = q; break; }
       if (h) { e.preventDefault(); cv.setPointerCapture(e.pointerId); drag = { k: h.k, d: S.sel, start: pos, orig: JSON.parse(JSON.stringify(S.sel)) }; return; }
-      if (hit(S.sel, pos.x, pos.y)) { e.preventDefault(); cv.setPointerCapture(e.pointerId); drag = { k: "move", d: S.sel, start: pos, orig: JSON.parse(JSON.stringify(S.sel)) }; return; }
+      if (!S.sel.locked && hit(S.sel, pos.x, pos.y)) { e.preventDefault(); cv.setPointerCapture(e.pointerId); drag = { k: "move", d: S.sel, start: pos, orig: JSON.parse(JSON.stringify(S.sel)) }; return; }
       S.sel = null; syncPointer(); S.dirty = true; updateSelUi();
     }
   }
@@ -388,6 +389,7 @@
   }
   function commit(d) {
     if (!d) { S.pending = null; return; }
+    { const df = lsGet("c3.dstyle." + d.type, null); if (df) for (const k of Object.keys(df)) if (d[k] == null || k === "color") d[k] = df[k]; }
     if (!d.id) d.id = uid(); delete d.second; delete d.moved; delete d.down; delete d.third;
     S.draws.push(d); S.pending = null; S.sel = d; setTool("cursor"); saveDraws(); syncPointer(); updateSelUi(); S.dirty = true; el("c3Hint").textContent = "";
   }
@@ -402,7 +404,41 @@
     const hints = { extended: "Press and drag, or tap two points", arrow: "Press and drag, or tap two points", measure: "Drag from the start to the end of the move", prange: "Drag across the price range", drange: "Drag across the dates", ellipse: "Drag to size the ellipse", triangle: "Drag for two points, then tap the third", channel: "Drag the first line, then tap where the parallel line goes", brush: "Press and draw freely", vline: "Tap the time", hray: "Tap the price level", cross: "Tap the spot", arrowUp: "Tap the spot", arrowDn: "Tap the spot", trend: "Press and drag, or tap two points", ray: "Press and drag, or tap two points", rect: "Press and drag, or tap two corners", fib: "Press and drag from the swing start to its end", hline: "Tap the price level", text: "Tap where the text goes", long: "Tap the entry price", short: "Tap the entry price" };
     el("c3Hint").textContent = hints[t] || ""; updateSelUi(); S.dirty = true;
   }
-  function updateSelUi() { const b = el("c3Del"); if (b) b.disabled = !S.sel; const m = el("c3Mini"); if (m) m.hidden = !(S.sel || S.tool !== "cursor"); }
+  function updateSelUi() { const b = el("c3Del"); if (b) b.disabled = !S.sel; const sb = el("c3StyBtn"); if (sb) sb.disabled = !S.sel; const m = el("c3Mini"); if (m) m.hidden = !(S.sel || S.tool !== "cursor"); if (!S.sel) closeStyle(); else if (!el("c3Style").hidden) drawStyle(); }
+  /* ---------- style panel: colour, thickness, line style, fill, text, lock, clone ---------- */
+  const SWATCH = ["#ffffff", "#9aa4ad", "#ff5252", "#ff8a4c", "#ffd166", "#7bd88f", "#26a69a", "#4cb7ff", "#2962ff", "#b388ff", "#e86bd0", "#000000"];
+  const FILLY = { rect: 1, ellipse: 1, triangle: 1, channel: 1, prange: 1, drange: 1, measure: 1, fib: 1, long: 1, short: 1 }, LINEW = { text: 1, arrowUp: 1, arrowDn: 1, long: 1, short: 1 }, TEXTY = { text: 1 }, NOLS = { text: 1, arrowUp: 1, arrowDn: 1, brush: 0 };
+  function closeStyle() { const p = el("c3Style"); if (p) p.hidden = true; }
+  function setStyle(patch) { const d = S.sel; if (!d || d.locked && !("locked" in patch)) return; Object.assign(d, patch); if (patch.color) d.uc = true; const keep = {}; for (const k of ["color", "lw", "ls", "fa", "fs", "uc"]) if (d[k] != null && k in patch || (k === "uc" && patch.color)) keep[k] = d[k]; if (Object.keys(keep).length) { const old = lsGet("c3.dstyle." + d.type, {}); lsSet("c3.dstyle." + d.type, Object.assign(old, keep)); } saveDraws(); S.dirty = true; }
+  function drawStyle() {
+    const p = el("c3Style"), d = S.sel; if (!p || !d) return; p.hidden = false; const col = d.color || COLORS[d.type] || "#4cb7ff", chip = (on, attr, t, extra) => `<button type="button" class="c3chip${on ? " on" : ""}" ${attr}${extra || ""}>${t}</button>`;
+    let h = `<div class="stH"><b>${(TOOLS.find(t => t[0] === d.type) || [0, d.type])[1]}</b><button type="button" class="c3chip" id="stX">Done</button></div>`;
+    if (!(d.type === "long" || d.type === "short")) h += `<div class="stR"><span>Colour</span><div class="stSw">${SWATCH.map(c => `<i data-sc="${c}" style="background:${c};${c.toLowerCase() === String(col).toLowerCase() ? "outline:3px solid var(--accent);outline-offset:1px" : ""}"></i>`).join("")}<label class="stCu"><input type="color" id="stCol" value="${/^#[0-9a-f]{6}$/i.test(col) ? col : "#4cb7ff"}"></label></div></div>`;
+    if (!LINEW[d.type]) h += `<div class="stR"><span>Thickness</span><div>${[1, 2, 3, 4, 6].map(w => chip((d.lw || 1.6) === w || (!d.lw && w === 2 && false), `data-lw="${w}"`, w + "px")).join("")}</div></div>`;
+    if (!NOLS[d.type] && !LINEW[d.type]) h += `<div class="stR"><span>Line</span><div>${[["Solid", 0], ["Dashed", 1], ["Dotted", 2]].map(([n, v]) => chip((d.ls != null ? d.ls : d.dash ? 1 : 0) === v, `data-ls="${v}"`, n)).join("")}</div></div>`;
+    if (FILLY[d.type]) h += `<div class="stR"><span>Fill</span><input type="range" id="stFa" min="0" max="60" value="${Math.round((d.fa != null ? d.fa : 0.15) * 100)}" style="flex:1"></div>`;
+    if (TEXTY[d.type]) h += `<div class="stR"><span>Text</span><input class="inp" id="stTx" maxlength="80" value="${esc(d.text || "")}" style="flex:1;min-width:0"></div>`;
+    else if (["trend", "ray", "rect", "hline", "extended", "arrow"].includes(d.type)) h += `<div class="stR"><span>Label</span><input class="inp" id="stLb" maxlength="40" value="${esc(d.label || "")}" style="flex:1;min-width:0"></div>`;
+    h += `<div class="stR"><span>Text size</span><div>${[["S", 11], ["M", 14], ["L", 18], ["XL", 24]].map(([n, v]) => chip((d.fs || 11) === v, `data-fs="${v}"`, n)).join("")}</div></div>`;
+    h += `<div class="stR"><span></span><div>${chip(false, 'id="stClone"', "Clone")}${chip(false, 'id="stFront"', "To front")}${chip(!!d.locked, 'id="stLock"', d.locked ? "Unlock" : "Lock")}${chip(false, 'id="stDel"', "Delete")}</div></div>`;
+    p.innerHTML = h;
+  }
+  function wireStyle() {
+    const p = el("c3Style"); if (!p) return;
+    p.addEventListener("click", e => {
+      const d = S.sel; if (!d) return; const t = e.target;
+      if (t.id === "stX") { closeStyle(); return; }
+      if (t.dataset.sc) { setStyle({ color: t.dataset.sc }); drawStyle(); return; }
+      if (t.dataset.lw) { setStyle({ lw: +t.dataset.lw }); drawStyle(); return; }
+      if (t.dataset.ls) { setStyle({ ls: +t.dataset.ls, dash: false }); drawStyle(); return; }
+      if (t.dataset.fs) { setStyle({ fs: +t.dataset.fs }); drawStyle(); return; }
+      if (t.id === "stLock") { d.locked = !d.locked; saveDraws(); S.dirty = true; drawStyle(); return; }
+      if (t.id === "stFront") { S.draws = S.draws.filter(x => x !== d).concat([d]); saveDraws(); S.dirty = true; return; }
+      if (t.id === "stClone") { const c = JSON.parse(JSON.stringify(d)), sh = (TFSEC[S.tf] || 60) * 4; c.id = uid(); c.ai = false; c.locked = false; c.pts = c.pts.map(q => ({ t: q.t + sh, p: q.p })); S.draws.push(c); S.sel = c; saveDraws(); S.dirty = true; drawStyle(); return; }
+      if (t.id === "stDel") { S.draws = S.draws.filter(x => x !== d); S.ai = S.ai.filter(x => x !== d); S.sel = null; saveDraws(); syncPointer(); updateSelUi(); S.dirty = true; }
+    });
+    p.addEventListener("input", e => { const t = e.target, d = S.sel; if (!d) return; if (t.id === "stCol") setStyle({ color: t.value }); else if (t.id === "stFa") setStyle({ fa: t.value / 100 }); else if (t.id === "stTx") { d.text = t.value; saveDraws(); S.dirty = true; } else if (t.id === "stLb") { d.label = t.value; saveDraws(); S.dirty = true; } });
+  }
 
   function resizeOverlay() {
     if (!wrap || !cv) return; const r = wrap.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
@@ -602,9 +638,10 @@
     el("c3Mag").textContent = "Magnet " + (S.magnet ? "on" : "off");
     el("c3Del").onclick = () => { if (S.sel) { S.draws = S.draws.filter(d => d !== S.sel); S.ai = S.ai.filter(d => d !== S.sel); S.sel = null; saveDraws(); syncPointer(); updateSelUi(); S.dirty = true; } };
     el("c3Done").onclick = () => { S.sel = null; setTool("cursor"); };
+    el("c3StyBtn").onclick = () => { if (S.sel) drawStyle(); }; wireStyle();
     cv.addEventListener("pointerdown", onDown); cv.addEventListener("pointermove", onMove); cv.addEventListener("pointerup", onUp); cv.addEventListener("pointercancel", onUp);
     let down = null;
-    wrap.addEventListener("pointerdown", e => { if (e.target === cv || e.target.closest("#c3Over,#c3Mini")) return; down = { ...pointerPos(e), t: Date.now() }; }, true);
+    wrap.addEventListener("pointerdown", e => { if (e.target === cv || e.target.closest("#c3Over,#c3Mini,#c3Style")) return; down = { ...pointerPos(e), t: Date.now() }; }, true);
     wrap.addEventListener("pointerup", e => { if (!down || S.tool !== "cursor") { down = null; return; } const p = pointerPos(e); if (Math.hypot(p.x - down.x, p.y - down.y) < 8 && Date.now() - down.t < 500) onTap(p); down = null; }, true);
     el("c3Sym").onclick = () => openSheet("pick"); el("c3Close").onclick = closeSheet;
     el("c3Cats").onclick = e => { const b = e.target.closest("[data-cat]"); if (b) { cat = b.dataset.cat; results = null; el("c3Q").value = ""; renderCats(); renderList(); } };
