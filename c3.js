@@ -495,8 +495,10 @@
     const ic = { bar: "⇤", date: "📅", first: "⚑", random: "🎲" }, rows = [["bar", "Select bar"], ["date", "Select date…"], ["first", "Select the first available date"], ["random", "Random bar"]];
     sh.firstChild.innerHTML = rows.map(([k, t]) => `<button type="button" class="rpRow" data-k="${k}"><span class="rd${rpMode === k ? " on" : ""}"></span><span>${t}</span><i>${ic[k]}</i></button>`).join("")
       + `<div id="rpDate" class="rpRow" hidden style="gap:8px"><input type="date" id="rpDateIn" class="inp" style="flex:1"><button type="button" class="c3chip" id="rpDateGo">Start</button></div>`
+      + `<div class="rpRow" style="gap:8px;border-top:1px solid var(--line)"><span style="white-space:nowrap">Strategy name</span><input class="inp" id="rpStrat" maxlength="40" value="${(lsGet("c3.strat", "My strategy") + "").replace(/"/g, "&quot;")}" style="flex:1;min-width:0"></div>`
       + `<button type="button" class="rpRow" id="rpTrd" style="border-top:1px solid var(--line)"><span class="ck">${showTrade ? "✓" : ""}</span><span>Show trading buttons</span></button>`;
     sh.hidden = false;
+    const sn = el("rpStrat"); if (sn) sn.oninput = () => lsSet("c3.strat", sn.value.trim() || "My strategy");
     sh.firstChild.onclick = e => {
       const t = e.target.closest("button, .rpRow"); if (!t) return;
       if (t.id === "rpTrd") { showTrade = !showTrade; if (S.replay.on) el("c3Rtrd").hidden = !showTrade; replaySheet(); return; }
@@ -509,7 +511,7 @@
   }
   function hint(t) { const h = el("c3Hint"); if (!h) return; h.textContent = t; h.style.display = "block"; setTimeout(() => { h.style.display = ""; }, 2500); }
   function stopReplay(silent) {
-    const R = S.replay; if (!R.on) return; R.on = false; R.playing = false; clearInterval(R.timer); R.trade = null; S.ephemeral = []; el("c3Replay").hidden = true;
+    const R = S.replay; if (!R.on) return; if (R.trade && S.cs[R.i]) closeTrade(S.cs[R.i][4], "replay ended"); R.on = false; R.playing = false; clearInterval(R.timer); R.trade = null; S.ephemeral = []; el("c3Replay").hidden = true;
     if (!silent) { fillSeries(); header(); crossInfo(null); }
   }
   function replayRefresh(rebuild) {
@@ -532,7 +534,7 @@
     const R = S.replay; if (R.trade) { closeTrade(visibleCs()[R.i][4], "closed by you"); }
     const cs = S.cs, c = cs[R.i], a = atrAt(cs, R.i) || c[4] * 0.002, buy = dir === "BUY", e = c[4];
     const sl = buy ? e - R.slAtr * a : e + R.slAtr * a, tp = buy ? e + R.tpAtr * a : e - R.tpAtr * a;
-    R.trade = { dir, e, sl, tp, box: { id: "rt", live: true, type: buy ? "long" : "short", pts: [{ t: c[0], p: e }], sl, tp, w: (TFSEC[S.tf] || 60) * 25 } };
+    R.trade = { dir, e, sl, tp, openT: c[0], box: { id: "rt", live: true, type: buy ? "long" : "short", pts: [{ t: c[0], p: e }], sl, tp, w: (TFSEC[S.tf] || 60) * 25 } };
     replayRefresh(false);
   }
   function checkTrade(c) {
@@ -542,7 +544,8 @@
   }
   function closeTrade(px, why) {
     const R = S.replay, t = R.trade; if (!t) return; const buy = t.dir === "BUY", risk = Math.abs(t.e - t.sl), r = ((buy ? px - t.e : t.e - px) / risk);
-    R.done.push({ dir: t.dir, r, why }); t.box.res = `${r >= 0 ? "+" : ""}${r.toFixed(2)}R ${why}`; S.draws.push(Object.assign({}, t.box, { id: uid(), live: true, ephemeralDone: true })); R.trade = null;
+    R.done.push({ dir: t.dir, r, why });
+    try { document.dispatchEvent(new CustomEvent("c3:bt", { detail: { sym: S.sym, name: S.name, tf: S.tf, strat: lsGet("c3.strat", "My strategy"), dir: t.dir, e: t.e, sl: t.sl, tp: t.tp, r: Math.round(r * 100) / 100, why, openT: t.openT, closeT: (S.cs[S.replay.i] || [0])[0], at: Date.now() } })); } catch {} t.box.res = `${r >= 0 ? "+" : ""}${r.toFixed(2)}R ${why}`; S.draws.push(Object.assign({}, t.box, { id: uid(), live: true, ephemeralDone: true })); R.trade = null;
   }
 
   /* ---------- tool bar ---------- */
@@ -584,6 +587,11 @@
     el("c3IndList").onchange = e => { if (e.target.dataset.log) { S.log = e.target.checked; lsSet("c3.log", S.log); buildChart(); return; } const k = e.target.dataset.ind; if (!k) return; S.ind[k] = e.target.checked; lsSet("c3.ind", S.ind); buildChart(); };
     el("c3RepBtn").onclick = () => { if (S.replay.on) { stopReplay(); el("c3RepBtn").classList.remove("on"); } else replaySheet(); };
     el("c3Rset").onclick = replaySheet;
+    const setMax = on => { document.body.classList.toggle("c3max", on); el("c3Unmax").hidden = !on; lsSet("c3.max", on); S.dirty = true; setTimeout(() => { try { window.dispatchEvent(new Event("resize")); } catch {} }, 60); };
+    el("c3Max").onclick = () => setMax(true); el("c3Unmax").onclick = () => setMax(false); window.c3ExitMax = () => setMax(false);
+    const setRmin = on => { el("c3Replay").classList.toggle("min", on); el("c3Rmin").textContent = on ? "⌃" : "⌄"; lsSet("c3.rmin", on); S.dirty = true; };
+    el("c3Rmin").onclick = () => setRmin(!el("c3Replay").classList.contains("min")); setRmin(!!lsGet("c3.rmin", false));
+    try { const mq = matchMedia("(orientation:landscape) and (max-height:560px)"), f = () => { if (mq.matches) setRmin(true); }; mq.addEventListener("change", f); f(); } catch {}
     el("c3AiBtn").onclick = () => { if (window.c3Analyse) window.c3Analyse(); };
     el("c3Rp").onclick = toggleReplay; el("c3Rn").onclick = () => { pauseReplay(); replayStep(1); }; el("c3Rb").onclick = () => { pauseReplay(); replayStep(-1); }; el("c3Rx").onclick = () => { stopReplay(); el("c3RepBtn").classList.remove("on"); };
     el("c3Rs").oninput = e => { pauseReplay(); const R = S.replay; R.i = +e.target.value; R.trade = null; replayRefresh(true); };
@@ -655,7 +663,7 @@
   window.c3Hide = function () { S.running = false; clearInterval(S.timer); if (S.replay.playing) pauseReplay(); };
   window.c3Theme = function () { if (S.chart) buildChart(); };
   window.c3 = {   // used by the analysis stage
-    state: S, candles: () => S.cs, tf: () => S.tf, sym: () => S.sym, tfSec: TFSEC, atrAt,
+    state: S, pick: () => openSheet("pick"), candles: () => S.cs, tf: () => S.tf, sym: () => S.sym, tfSec: TFSEC, atrAt,
     addDrawings(list) { S.ai = S.ai.filter(d => d.sym !== S.sym).concat(list.map(d => Object.assign({ id: uid(), ai: true, sym: S.sym }, d))); S.dirty = true; },
     clearAi() { S.ai = []; S.dirty = true; },
     refresh() { S.dirty = true; },
@@ -1066,3 +1074,217 @@
   }
   window.c3ExploreShow = function () { if (!el("xpBox").dataset.w) { el("xpBox").dataset.w = 1; el("xpBox").addEventListener("click", e => { const k = e.target.closest("[data-k]"); if (k) { topic = k.dataset.k; data = null; load(); return; } if (e.target.id === "xpRef") { data = null; load(true); } }); } if (!data || Date.now() - data.at > 300000) load(); else draw(); };
 })();
+
+/* ---------- Backtest log, strategy verdict and paper trading account ---------- */
+(function () {
+  "use strict";
+  const el = id => document.getElementById(id);
+  const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } };
+  const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+  const fx = (n, d) => (n == null || !isFinite(n) ? "-" : (+n).toFixed(d == null ? 2 : d));
+  const sgn = (n, d) => (n >= 0 ? "+" : "") + fx(n, d);
+  const pr = p => p >= 1000 ? 1 : p >= 100 ? 2 : p >= 1 ? 3 : 5;
+  const timers = {};
+  /* store: this device first, then the server so it survives a cleared browser */
+  const stores = {};
+  function store(key, init) {
+    if (stores[key]) return stores[key];
+    const st = stores[key] = { d: lsGet("c3." + key, null) || init(), t: null, loaded: false };
+    st.save = () => { st.d.u = Date.now(); lsSet("c3." + key, st.d); clearTimeout(st.t); st.t = setTimeout(() => { window.api("/api/c3/kv?k=" + key, { method: "PUT", body: JSON.stringify({ v: st.d }) }).catch(() => {}); }, 800); };
+    st.load = async cb => { if (st.loaded) return; st.loaded = true; try { const r = await window.api("/api/c3/kv?k=" + key); if (r && r.v && (r.v.u || 0) > (st.d.u || 0)) { st.d = r.v; lsSet("c3." + key, st.d); if (cb) cb(); } else if (!r.v && (st.d.u || 0)) st.save(); } catch {} };
+    return st;
+  }
+  const BT = store("bt", () => ({ u: 0, rows: [] }));
+  const PP = store("paper", () => ({ u: 0, start: 1000, bal: 1000, risk: 1, atrK: 1.5, rr: 2, pos: [], hist: [] }));
+
+  /* ----- statistics ----- */
+  function stats(rows) {
+    const n = rows.length, rs = rows.map(x => x.r), tot = rs.reduce((a, b) => a + b, 0), w = rs.filter(r => r > 0), l = rs.filter(r => r <= 0);
+    const avg = n ? tot / n : 0, sd = n > 1 ? Math.sqrt(rs.reduce((a, r) => a + (r - avg) ** 2, 0) / (n - 1)) : 0, se = n > 1 ? sd / Math.sqrt(n) : 0;
+    let eq = 0, peak = 0, dd = 0, streak = 0, worst = 0; const curve = [0];
+    for (const r of rs) { eq += r; curve.push(eq); peak = Math.max(peak, eq); dd = Math.max(dd, peak - eq); if (r <= 0) { streak++; worst = Math.max(worst, streak); } else streak = 0; }
+    const gw = w.reduce((a, b) => a + b, 0), gl = Math.abs(l.reduce((a, b) => a + b, 0));
+    return { n, wins: w.length, win: n ? w.length / n * 100 : 0, avg, se, lo: avg - 1.96 * se, hi: avg + 1.96 * se, tot, pf: gl ? gw / gl : (gw ? Infinity : 0), dd, worst, curve, best: rs.length ? Math.max(...rs) : 0, wrst: rs.length ? Math.min(...rs) : 0 };
+  }
+  function verdict(st) {
+    if (st.n < 30) return { c: "var(--muted)", h: "Too early to tell", t: `You have ${st.n} trade${st.n === 1 ? "" : "s"}. A strategy needs at least 30 trades (100 is better) before the numbers mean anything. Keep testing, ideally on different symbols and different months.` };
+    if (st.lo > 0) return { c: "var(--buy)", h: "Looks like it is working", t: `Average ${sgn(st.avg)}R per trade, and even the cautious estimate (${sgn(st.lo)}R) is above zero. Next, confirm it on paper trading in live markets before risking real money.` };
+    if (st.avg > 0) return { c: "#e0b341", h: "Promising, not proven", t: `Average ${sgn(st.avg)}R per trade, but the range of likely results (${sgn(st.lo)}R to ${sgn(st.hi)}R) still includes losing money. Get more trades before trusting it.` };
+    return { c: "var(--sell)", h: "Not working yet", t: `Average ${sgn(st.avg)}R per trade, so over time it loses. Change one rule at a time (entry, stop or target) and test again, or drop the strategy.` };
+  }
+  function curveSvg(cv) {
+    if (cv.length < 2) return ""; const W = 320, H = 90, mn = Math.min(...cv, 0), mx = Math.max(...cv, 0), sp = mx - mn || 1;
+    const pts = cv.map((v, i) => `${(i / (cv.length - 1) * W).toFixed(1)},${(H - (v - mn) / sp * (H - 8) - 4).toFixed(1)}`).join(" "), z = (H - (0 - mn) / sp * (H - 8) - 4).toFixed(1);
+    return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:90px;margin:6px 0" role="img" aria-label="Equity curve in R"><line x1="0" y1="${z}" x2="${W}" y2="${z}" stroke="var(--line)" stroke-dasharray="4 4"/><polyline fill="none" stroke="var(--accent)" stroke-width="2" points="${pts}"/></svg>`;
+  }
+  function tiles(st, unit) {
+    const t = [["Trades", st.n], ["Win rate", st.n ? fx(st.win, 0) + "%" : "-"], ["Average", st.n ? sgn(st.avg) + "R" : "-"], ["Profit factor", st.n ? (st.pf === Infinity ? "∞" : fx(st.pf)) : "-"], ["Total", st.n ? sgn(st.tot) + "R" : "-"], ["Max drawdown", st.n ? "-" + fx(st.dd) + "R" : "-"]];
+    return `<div class="btT">${t.map(([k, v]) => `<div><b>${v}</b><span>${k}</span></div>`).join("")}</div>`;
+  }
+  const dt = t => t ? new Date(t * 1000).toISOString().slice(0, 16).replace("T", " ") : "";
+
+  /* ----- backtests ----- */
+  let btStrat = "all", armClear = false;
+  document.addEventListener("c3:bt", e => { BT.d.rows.push(Object.assign({ id: Math.random().toString(36).slice(2, 9) }, e.detail)); if (BT.d.rows.length > 2000) BT.d.rows.shift(); BT.save(); if (!el("btWrap").hidden) drawBt(); });
+  function drawBt() {
+    const box = el("btWrap"); if (!box) return;
+    const all = BT.d.rows, strats = [...new Set(all.map(x => x.strat || "My strategy"))];
+    if (btStrat !== "all" && !strats.includes(btStrat)) btStrat = "all";
+    const rows = btStrat === "all" ? all : all.filter(x => (x.strat || "My strategy") === btStrat), st = stats(rows), v = verdict(st);
+    box.innerHTML = `<p class="note" style="margin:0 0 8px">Every practice trade you close in Replay is logged here. Set the strategy name in Replay, then ⚙.</p>
+      <div class="pkTabs"><button type="button" class="c3chip" data-s="all" aria-pressed="${btStrat === "all"}">All (${all.length})</button>${strats.map(s => `<button type="button" class="c3chip" data-s="${esc(s)}" aria-pressed="${btStrat === s}">${esc(s)}</button>`).join("")}</div>
+      ${st.n ? `<div class="trv" style="border-left:4px solid ${v.c}"><b style="color:${v.c};font-size:17px">${v.h}</b><p style="margin:6px 0 0;line-height:1.45">${v.t}</p></div>${tiles(st)}${curveSvg(st.curve)}
+      <p class="note">Average ${sgn(st.avg)}R, likely range ${sgn(st.lo)}R to ${sgn(st.hi)}R. Longest losing run ${st.worst}. Best ${sgn(st.best)}R, worst ${sgn(st.wrst)}R. 1R is the amount you risk on one trade.</p>
+      <h3 class="h-sec">Trades</h3>${rows.slice(-60).reverse().map(x => `<div class="ppRow"><div><b>${esc((x.sym || "").replace(/=F$|-USD$|=X$|^\^/g, ""))}</b> ${esc(x.tf || "")} <span class="${x.dir === "BUY" ? "trBuy" : "trSell"}">${esc(x.dir)}</span><div class="note">${esc(x.strat || "")} · ${esc(dt(x.openT))} · ${esc(x.why || "")}</div></div><b class="${x.r >= 0 ? "trBuy" : "trSell"}">${sgn(x.r)}R</b></div>`).join("")}
+      <p class="foot">Replay results are optimistic: you can see how the chart looked before and after. Treat a good result as a reason to test on paper, not as proof.</p>
+      <div class="actions"><button class="btn small" id="btClr" type="button">Clear backtest log</button></div>` : `<p class="note">No backtest trades yet. Open the Chart tab, tap Replay, pick a start, then use Buy and Sell as the chart plays forward. Each closed trade appears here with the result in R.</p>`}`;
+  }
+  document.addEventListener("click", e => {
+    const b = e.target.closest("#btWrap [data-s]"); if (b) { btStrat = b.dataset.s; drawBt(); return; }
+    if (e.target.id === "btClr") { if (!armClear) { armClear = true; e.target.textContent = "Tap again to clear"; setTimeout(() => { armClear = false; const x = el("btClr"); if (x) x.textContent = "Clear backtest log"; }, 3000); return; } armClear = false; BT.d.rows = []; BT.save(); drawBt(); }
+  });
+  window.c3BtShow = () => { drawBt(); BT.load(drawBt); };
+
+  /* ----- paper account ----- */
+  let ppMsg = "", ppQ = {}, ppBusy = false;
+  async function quote(sym) { const r = await window.api("/api/c3/quotes?syms=" + encodeURIComponent(sym)); const q = (r.quotes || [])[0]; if (!q) throw new Error("No price for " + sym); return q; }
+  async function atr1h(sym) { const d = await window.api(`/api/c3/candles?sym=${encodeURIComponent(sym)}&tf=1h`); const cs = d.cs || []; return cs.length > 20 ? window.c3.atrAt(cs, cs.length - 1) : null; }
+  async function openPos(o) {
+    const P = PP.d; const q = await quote(o.sym), e = q.price, buy = o.dir === "BUY"; let sl = o.sl, tp = o.tp;
+    if (sl == null) { const a = await atr1h(o.sym); if (!a) throw new Error("Not enough price history to size the stop"); sl = buy ? e - P.atrK * a : e + P.atrK * a; }
+    if (tp == null) tp = buy ? e + P.rr * Math.abs(e - sl) : e - P.rr * Math.abs(e - sl);
+    if ((buy && !(sl < e && tp > e)) || (!buy && !(sl > e && tp < e))) throw new Error("Stop and target are on the wrong side of the price " + fx(e, pr(e)));
+    const eq = equity(P).eq, riskUsd = eq * P.risk / 100, units = riskUsd / Math.abs(e - sl);
+    P.pos.push({ id: Math.random().toString(36).slice(2, 9), sym: o.sym, name: o.name || q.name || o.sym, dir: o.dir, e, sl, tp, units, riskUsd, openAt: Date.now(), src: o.src || "manual" }); PP.save();
+  }
+  function closePos(p, px, why) {
+    const P = PP.d, buy = p.dir === "BUY", pnl = (buy ? px - p.e : p.e - px) * p.units, r = pnl / p.riskUsd;
+    P.bal += pnl; P.pos = P.pos.filter(x => x !== p); P.hist.push({ id: p.id, sym: p.sym, name: p.name, dir: p.dir, e: p.e, x: px, sl: p.sl, tp: p.tp, pnl, r: Math.round(r * 100) / 100, why, openAt: p.openAt, closeAt: Date.now(), src: p.src }); if (P.hist.length > 1000) P.hist.shift(); PP.save();
+  }
+  function openPl(p) { const q = ppQ[p.sym]; if (!q) return 0; return (p.dir === "BUY" ? q.price - p.e : p.e - q.price) * p.units; }
+  function equity(P) { const open = P.pos.reduce((a, p) => a + openPl(p), 0); return { eq: P.bal + open, open }; }
+  async function refresh() {
+    const P = PP.d; if (ppBusy || !P.pos.length) { draw(); return; } ppBusy = true;
+    try {
+      for (const sym of [...new Set(P.pos.map(p => p.sym))]) {
+        let d; try { d = await window.api(`/api/c3/candles?sym=${encodeURIComponent(sym)}&tf=5m`); } catch { continue; }
+        ppQ[sym] = { price: d.price };
+        for (const p of P.pos.filter(x => x.sym === sym)) {
+          const buy = p.dir === "BUY";
+          for (const c of d.cs || []) {
+            if (c[0] * 1000 <= p.openAt) continue;
+            const slHit = buy ? c[3] <= p.sl : c[2] >= p.sl, tpHit = buy ? c[2] >= p.tp : c[3] <= p.tp;
+            if (slHit) { closePos(p, p.sl, "stop hit"); break; } if (tpHit) { closePos(p, p.tp, "target hit"); break; }
+          }
+        }
+      }
+    } finally { ppBusy = false; draw(); }
+  }
+  function draw() {
+    const box = el("ppWrap"); if (!box || box.hidden) return; const P = PP.d, E = equity(P), ret = (E.eq - P.start) / P.start * 100;
+    const fav = lsGet("c3.fav", []), cur = (window.c3 && window.c3.sym()) || "GC=F", opts = [{ sym: cur, name: (window.c3 && window.c3.state.name) || cur }].concat(fav.filter(f => f.sym !== cur));
+    const st = stats(P.hist.map(h => ({ r: h.r }))), v = verdict(st);
+    box.innerHTML = `<div class="btT"><div><b>$${fx(E.eq)}</b><span>Equity</span></div><div><b class="${E.open >= 0 ? "trBuy" : "trSell"}">${sgn(E.open)}</b><span>Open P/L $</span></div><div><b class="${ret >= 0 ? "trBuy" : "trSell"}">${sgn(ret)}%</b><span>Since start</span></div></div>
+      <div class="trv"><b>New paper trade</b><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><select id="ppSym" class="inp" style="flex:1;min-width:140px">${opts.map(o => `<option value="${esc(o.sym)}">${esc(o.name)} (${esc(o.sym)})</option>`).join("")}</select></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0;align-items:center"><label class="note">Risk % <input class="inp" id="ppRisk" type="number" step="0.25" min="0.1" max="10" value="${P.risk}" style="width:70px"></label><label class="note">Stop (ATR) <input class="inp" id="ppAtr" type="number" step="0.25" min="0.25" value="${P.atrK}" style="width:70px"></label><label class="note">Target (R) <input class="inp" id="ppRr" type="number" step="0.5" min="0.5" value="${P.rr}" style="width:70px"></label></div>
+      <div class="actions"><button class="btn" id="ppBuy" type="button" style="color:var(--buy)">Buy</button><button class="btn" id="ppSell" type="button" style="color:var(--sell)">Sell</button></div>
+      <p class="note" id="ppMsg" role="status">${esc(ppMsg)}</p><p class="note">Fills at the latest price from the free feed, which can be delayed. Position size is your risk % of equity divided by the stop distance.</p></div>
+      <h3 class="h-sec">Open positions (${P.pos.length})</h3>${P.pos.length ? P.pos.map(p => { const pl = openPl(p), d = pr(p.e); return `<div class="ppRow"><div><b>${esc(p.name)}</b> <span class="${p.dir === "BUY" ? "trBuy" : "trSell"}">${p.dir}</span><div class="note">Entry ${fx(p.e, d)} · SL ${fx(p.sl, d)} · TP ${fx(p.tp, d)} · risk $${fx(p.riskUsd)}</div></div><div style="text-align:right"><b class="${pl >= 0 ? "trBuy" : "trSell"}">${ppQ[p.sym] ? sgn(pl) : "…"}</b><div><button class="c3chip" data-cl="${p.id}" type="button">Close</button></div></div></div>`; }).join("") : `<p class="note">No open paper trades.</p>`}
+      <h3 class="h-sec">Results</h3>${st.n ? `<div class="trv" style="border-left:4px solid ${v.c}"><b style="color:${v.c}">${v.h}</b><p style="margin:6px 0 0;line-height:1.45">${v.t}</p></div>${tiles(st)}${curveSvg(st.curve)}` : `<p class="note">Closed trades will show results here.</p>`}
+      ${P.hist.slice(-30).reverse().map(h => `<div class="ppRow"><div><b>${esc(h.name)}</b> <span class="${h.dir === "BUY" ? "trBuy" : "trSell"}">${h.dir}</span><div class="note">${fx(h.e, pr(h.e))} to ${fx(h.x, pr(h.x))} · ${esc(h.why)}${h.src && h.src !== "manual" ? " · from " + esc(h.src) : ""}</div></div><div style="text-align:right"><b class="${h.pnl >= 0 ? "trBuy" : "trSell"}">${sgn(h.pnl)}</b><div class="note">${sgn(h.r)}R</div></div></div>`).join("")}
+      <div class="trv" style="margin-top:14px"><b>Account</b><div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap"><label class="note">Starting balance $ <input class="inp" id="ppStart" type="number" min="10" step="10" value="${P.start}" style="width:100px"></label><button class="btn small" id="ppReset" type="button">Reset account</button></div></div>`;
+  }
+  document.addEventListener("change", e => { if (!e.target.closest("#ppWrap")) return; const P = PP.d, v = +e.target.value; if (e.target.id === "ppRisk" && v > 0) P.risk = Math.min(10, v); if (e.target.id === "ppAtr" && v > 0) P.atrK = v; if (e.target.id === "ppRr" && v > 0) P.rr = v; PP.save(); });
+  let armReset = false;
+  document.addEventListener("click", async e => {
+    const w = e.target.closest("#ppWrap"); if (!w) return; const P = PP.d;
+    const cl = e.target.closest("[data-cl]"); if (cl) { const p = P.pos.find(x => x.id === cl.dataset.cl); if (p) { try { const q = await quote(p.sym); closePos(p, q.price, "closed by you"); } catch (er) { ppMsg = er.message; } draw(); } return; }
+    if (e.target.id === "ppBuy" || e.target.id === "ppSell") { const sel = el("ppSym"), sym = sel.value, nm = (sel.selectedOptions[0].textContent || "").replace(/\s*\(.*\)$/, ""); ppMsg = "Placing…"; draw(); try { await openPos({ sym, name: nm, dir: e.target.id === "ppBuy" ? "BUY" : "SELL" }); ppMsg = "Paper trade opened."; ppQ[sym] = await quote(sym); } catch (er) { ppMsg = er.message || "Could not open the trade"; } draw(); return; }
+    if (e.target.id === "ppReset") { if (!armReset) { armReset = true; e.target.textContent = "Tap again to reset"; setTimeout(() => { armReset = false; const x = el("ppReset"); if (x) x.textContent = "Reset account"; }, 3000); return; } armReset = false; const s = Math.max(10, +el("ppStart").value || 1000); PP.d = Object.assign({}, PP.d, { start: s, bal: s, pos: [], hist: [] }); stores.paper.d = PP.d; PP.save(); draw(); }
+  });
+  window.c3Paper = { open: async o => { await openPos(o); }, show: () => window.c3PaperShow() };
+  window.c3PaperShow = () => { draw(); PP.load(() => { draw(); refresh(); }); refresh(); clearInterval(timers.pp); timers.pp = setInterval(() => { const w = el("ppWrap"); if (!w || w.hidden || document.hidden) return; refresh(); }, 20000); };
+})();
+
+/* ---------- Trinity: every connected AI, one brain ---------- */
+(function () {
+  "use strict";
+  const el = id => document.getElementById(id);
+  const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } };
+  const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+  let sym = null, name = "", provs = null, busy = false, step = "", res = null, err = "", question = "", hist = lsGet("c3.trinity", []);
+  const fmt = p => p == null ? "-" : p >= 1000 ? (+p).toFixed(1) : p >= 100 ? (+p).toFixed(2) : p >= 1 ? (+p).toFixed(4) : (+p).toFixed(5);
+  const tsf = t => new Date(t * 1000).toISOString().slice(5, 16).replace("T", " ");
+  const blk = (label, cs, n) => `${label} (time UTC, open, high, low, close)\n` + cs.slice(-n).map(c => `${tsf(c[0])} ${fmt(c[1])} ${fmt(c[2])} ${fmt(c[3])} ${fmt(c[4])}`).join("\n");
+  const ago = t => { const m = Math.round((Date.now() - t) / 60000); return m < 60 ? m + " min ago" : m < 1440 ? Math.round(m / 60) + " h ago" : Math.round(m / 1440) + " d ago"; };
+
+  async function context() {
+    const c = window.c3, s = sym || c.sym(), tfs = ["1d", "4h", "1h", "15m", "5m"], D = {};
+    step = "Reading prices…"; draw();
+    const rs = await Promise.all(tfs.map(tf => window.api(`/api/c3/candles?sym=${encodeURIComponent(s)}&tf=${tf}`).catch(() => null)));
+    tfs.forEach((tf, i) => { D[tf] = rs[i] && rs[i].cs ? rs[i].cs : []; });
+    const nm = (rs.find(r => r && r.name) || {}).name || name || s; name = nm;
+    if (D["1h"].length < 30) throw new Error("Not enough price history for " + s);
+    const price = (rs.find(r => r && r.price != null) || {}).price != null ? rs.find(r => r && r.price != null).price : D["1h"][D["1h"].length - 1][4];
+    const a1h = c.atrAt(D["1h"], D["1h"].length - 1), d1 = D["1d"], hi20 = d1.length ? Math.max(...d1.slice(-20).map(x => x[2])) : null, lo20 = d1.length ? Math.min(...d1.slice(-20).map(x => x[3])) : null;
+    const sma = (cs, n) => cs.length >= n ? cs.slice(-n).reduce((a, x) => a + x[4], 0) / n : null, s20 = sma(D["4h"], 20), s50 = sma(D["4h"], 50);
+    let L = [`Instrument: ${nm} (${s}). Time now: ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC. Latest price: ${fmt(price)}.`, `1H ATR(14): ${fmt(a1h)}. 20-day high ${fmt(hi20)}, 20-day low ${fmt(lo20)}. 4H close vs SMA20: ${s20 ? (D["4h"][D["4h"].length - 1][4] > s20 ? "above" : "below") : "n/a"} (${fmt(s20)}), vs SMA50: ${s50 ? (D["4h"][D["4h"].length - 1][4] > s50 ? "above" : "below") : "n/a"} (${fmt(s50)}).`];
+    if (d1.length) L.push(blk("Daily candles, last 25", d1, 25));
+    L.push(blk("4H candles, last 36", D["4h"], 36), blk("1H candles, last 36", D["1h"], 36), blk("15M candles, last 30", D["15m"], 30));
+    step = "Checking news and events…"; draw();
+    let cal = []; try { cal = (await window.api("/api/calendar")).events || []; } catch {}
+    let rules = null;
+    try { if (D["4h"].length >= 30 && D["15m"].length >= 60 && D["5m"].length >= 20 && window.c3AnalyseEngine) { const R = window.c3AnalyseEngine({ "4h": D["4h"], "1h": D["1h"], "15m": D["15m"], "5m": D["5m"] }, cal, s, lsGet("c3.acct", { balance: 185, pct: 1 })); const p = R.plan; const miss = (R.miss || []).slice(0, 4).join("; "); const why = p ? `Setup ${p.dir} (${p.state}) with entry ${fmt(p.entry)}, stop ${fmt(p.sl)}, target ${fmt(p.tp)}, reward to risk ${fmt(p.rr)}.` : `No valid setup. ${miss}`; L.push("Chloe rule engine (ICT-style checklist: 4H bias, liquidity sweep, structure shift, entry zone): " + why + " " + (R.analysts || []).map(a => a[0] + ": " + a[1]).join(" ")); rules = { bias: p && !p.dead && p.state !== "dead" ? p.dir : "WAIT", conf: p ? (p.ready ? 70 : 55) : 40, why, entry: p && p.entry, stop: p && p.sl, target: p && p.tp }; } } catch {}
+    const soon = cal.filter(x => x.t > Date.now() - 3600e3 && x.t < Date.now() + 48 * 3600e3 && x.impact !== "Low").slice(0, 12);
+    L.push("Scheduled news in the next 48 hours: " + (soon.length ? soon.map(x => `${x.cur} ${x.title} (${x.impact}, ${tsf(x.t / 1000)} UTC, forecast ${x.forecast || "n/a"}, previous ${x.previous || "n/a"})`).join("; ") : "none in the feed."));
+    let heads = []; try { heads = ((await window.api("/api/c3/explore?topic=all")).items || []).slice(0, 14); } catch {}
+    L.push("Recent headlines: " + (heads.length ? heads.map(h => `${h.title} [${h.source}, ${ago(h.t)}]`).join(" | ") : "not available."));
+    return { text: L.join("\n\n"), rules, price, sym: s };
+  }
+  async function load() { try { provs = (await window.api("/api/c3/settings")).providers; } catch { provs = null; } draw(); }
+  async function run() {
+    if (busy) return; busy = true; err = ""; res = null; draw();
+    try {
+      const c = await context(); step = "Asking your AIs… this can take up to a minute"; draw();
+      res = await window.api("/api/c3/trinity", { method: "POST", body: JSON.stringify({ sym: c.sym, name, context: c.text, rules: c.rules, question }) });
+      res.price = c.price; hist.unshift({ sym: res.sym, name: res.name, at: res.at, bias: res.consensus.bias, conf: res.consensus.conf, price: c.price, entry: res.consensus.entry, stop: res.consensus.stop, target: res.consensus.target }); hist = hist.slice(0, 20); lsSet("c3.trinity", hist);
+    } catch (e) { err = e.locked ? "Enter your access code first." : e.message; if (e.locked && window.showUnlock) window.showUnlock(); }
+    busy = false; step = ""; draw();
+  }
+  const cls = b => b === "BUY" ? "trBuy" : b === "SELL" ? "trSell" : "";
+  const list = a => a && a.length ? `<ul class="trList">${a.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : "";
+  function draw() {
+    const box = el("trBox"); if (!box) return; const s = sym || (window.c3 && window.c3.sym()) || "GC=F", nm = (window.c3 && window.c3.state.sym === s && window.c3.state.name) || name || s;
+    const on = provs ? provs.filter(p => p.connected) : [];
+    let h = `<h2 class="h-sec" style="margin:0 0 4px">Trinity</h2><p class="note" style="margin:0 0 10px">One brain made of all your connected AIs plus Chloe's own rules. Each reads the same charts, news and events, votes, and a chairman writes the final brief.</p>
+      <button type="button" class="pickBtn" id="trPick">${window.c3Icon ? window.c3Icon(s, true) : ""}<div><b>${esc(window.c3DispSym ? window.c3DispSym(s) : s)}</b><span class="s">${esc(nm)}</span></div><i>Change ▾</i></button>
+      <div class="trv" style="margin-bottom:10px"><b>Panel</b><div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">${on.length ? on.map(p => `<span class="c3chip" style="pointer-events:none">${esc(p.name)}</span>`).join("") : `<span class="note">${provs ? "No AI connected yet." : "Loading…"}</span>`}<span class="c3chip" style="pointer-events:none">Chloe rules</span></div>${on.length ? "" : `<p class="note">Add at least one key in Settings, AI connectors (Gemini, Groq and OpenRouter have free tiers). With more AIs the panel is stronger.</p>`}</div>
+      <input class="inp" id="trQ" maxlength="200" placeholder="Optional: ask something (for example: will CPI push this up?)" value="${esc(question)}" style="width:100%;margin-bottom:8px"><div class="actions"><button class="btn primary" id="trRun" type="button"${busy ? " disabled" : ""}>${busy ? "Thinking…" : "Ask Trinity"}</button></div>`;
+    if (busy) h += `<p class="note" role="status">${esc(step)}</p>`;
+    if (err) h += `<p class="status err">${esc(err)}</p>`;
+    if (res) {
+      const C = res.consensus, B = res.brief, tot = C.total, bw = k => (C.votes[k] / tot * 100).toFixed(0) + "%";
+      h += `<div class="trv" style="margin-top:12px;border-left:4px solid var(--${C.bias === "BUY" ? "buy" : C.bias === "SELL" ? "sell" : "line"})"><div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px"><div><div class="note">${esc(res.name)} · ${esc(new Date(res.at).toLocaleString())}</div><div class="trBig ${cls(C.bias)}">${C.bias}</div></div><div style="text-align:right"><div class="note">Agreement</div><b style="font-size:20px">${C.agree}/${tot}</b><div class="note">${C.bias === "WAIT" ? "" : "avg confidence " + C.conf}</div></div></div>
+        <div class="trBar"><i style="width:${bw("BUY")};background:var(--buy)"></i><i style="width:${bw("WAIT")};background:var(--muted)"></i><i style="width:${bw("SELL")};background:var(--sell)"></i></div>
+        <div class="note">${C.votes.BUY} buy · ${C.votes.WAIT} wait · ${C.votes.SELL} sell</div>
+        ${C.entry != null ? `<div class="btT"><div><b>${fmt(C.entry)}</b><span>Entry</span></div><div><b class="trSell">${fmt(C.stop)}</b><span>Stop</span></div><div><b class="trBuy">${fmt(C.target)}</b><span>Target</span></div></div><div class="actions"><button class="btn small" id="trPaper" type="button">Practice this on paper</button></div><p class="note" id="trPaperMsg"></p>` : ""}
+        ${B ? `<p style="font-weight:600;margin:10px 0 4px">${esc(B.headline)}</p><div class="note">What is likely to happen</div><p style="margin:2px 0 8px;line-height:1.45">${esc(B.likely)}</p><div class="note">Why</div>${list(B.why)}<div class="note" style="margin-top:8px">What to do</div>${list(B.action)}<div class="note" style="margin-top:8px">What would change the call</div>${list(B.watch)}${B.disagreement ? `<div class="note" style="margin-top:8px">Where the AIs disagree</div><p style="margin:2px 0;line-height:1.45">${esc(B.disagreement)}</p>` : ""}<p class="note">Brief written by ${esc(res.chair)}.</p>` : `<p class="note">The chairman could not write the final brief, so this is the raw vote and each analyst's reasons below.</p>`}</div>
+        <h3 class="h-sec">Each analyst</h3><div class="trv" style="padding:6px 14px">${res.members.map(m => m.ok ? `<div class="trMem"><div class="h"><b>${esc(m.name)}</b><span><b class="${cls(m.bias)}">${m.bias}</b> <span class="note">${m.conf}</span></span></div>${m.likely ? `<p>${esc(m.likely)}</p>` : ""}<p class="note">${esc(m.why)}</p>${m.action ? `<p class="note">Do: ${esc(m.action)}</p>` : ""}${m.risks ? `<p class="note">Wrong if: ${esc(m.risks)}</p>` : ""}${m.entry != null && m.bias !== "WAIT" ? `<p class="note">Entry ${fmt(m.entry)} · Stop ${fmt(m.stop)} · Target ${fmt(m.target)}</p>` : ""}</div>` : `<div class="trMem"><div class="h"><b>${esc(m.name)}</b><span class="note">no answer</span></div><p class="note">${esc(m.error)}</p></div>`).join("")}</div>
+        <p class="foot">Trinity is opinions from AI models reading data. They can all be wrong together and they have no proven edge. Use it to organise your thinking, check the result on paper first, and never risk money you cannot lose.</p>`;
+    }
+    if (hist.length) h += `<h3 class="h-sec">Recent calls</h3>${hist.slice(0, 8).map(x => `<div class="ppRow"><div><b>${esc(x.name)}</b> <span class="${cls(x.bias)}">${x.bias}</span><div class="note">${esc(new Date(x.at).toLocaleString())} · price then ${fmt(x.price)}</div></div><span class="note">${x.conf || ""}</span></div>`).join("")}`;
+    box.innerHTML = h;
+  }
+  document.addEventListener("click", async e => {
+    if (e.target.closest("#trPick")) { window.c3.pick(); return; }
+    if (e.target.id === "trRun") { question = (el("trQ") && el("trQ").value.trim()) || ""; run(); return; }
+    if (e.target.id === "trPaper" && res) { const C = res.consensus, m = el("trPaperMsg"); try { await window.c3Paper.open({ sym: res.sym, name: res.name, dir: C.bias, sl: C.stop, tp: C.target, src: "Trinity" }); m.textContent = "Opened on your paper account (Log, then Paper)."; } catch (er) { m.textContent = er.message; } }
+  });
+  document.addEventListener("c3:symbol", e => { sym = e.detail.sym; name = ""; res = null; if (document.getElementById("v-trinity").classList.contains("on")) draw(); });
+  window.c3TrinityShow = () => { if (!sym && window.c3) sym = window.c3.sym(); else if (window.c3 && !res) sym = window.c3.sym(); load(); };
+})();
+
+/* views opened straight from the address (for example #trinity) before this file had loaded */
+(function () { [["v-trinity", "c3TrinityShow"], ["v-explore", "c3ExploreShow"]].forEach(([id, fn]) => { const v = document.getElementById(id); if (v && v.classList.contains("on") && window[fn]) window[fn](); }); })();

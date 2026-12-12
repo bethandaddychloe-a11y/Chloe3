@@ -522,6 +522,62 @@ async function c3Ask(id, prompt, maxTok) {
   const j = await c3Post(o[0], { authorization: "Bearer " + key }, { model: o[1], max_tokens: maxTok, messages: [{ role: "user", content: prompt }] });
   return (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || "";
 }
+
+/* ---------- Chloe 3: small key/value store (backtest log, paper account, Trinity history) ---------- */
+const C3_KV = new Map(), C3_KV_KEYS = ["bt", "paper", "trinity"];
+async function c3Kv(req, res, u) {
+  const k = u.searchParams.get("k") || "";
+  if (!C3_KV_KEYS.includes(k)) throw new Error("Unknown store");
+  if (req.method === "GET") {
+    let v = C3_KV.get(k);
+    if (v === undefined && E.UPSTASH_URL && E.UPSTASH_TOKEN) { try { const r = await upstash(["GET", "chloe3:kv:" + k]); v = r ? JSON.parse(r) : null; } catch { v = null; } }
+    if (v !== undefined && v !== null) C3_KV.set(k, v);
+    return send(res, 200, { v: v === undefined ? null : v, persistent: !!(E.UPSTASH_URL && E.UPSTASH_TOKEN) });
+  }
+  const b = await readBody(req, 400000), txt = JSON.stringify(b.v === undefined ? null : b.v);
+  if (txt.length > 380000) throw new Error("Too much data to save");
+  C3_KV.set(k, b.v);
+  if (E.UPSTASH_URL && E.UPSTASH_TOKEN) { try { await upstash(["SET", "chloe3:kv:" + k, txt]); } catch {} }
+  return send(res, 200, { ok: true });
+}
+
+/* ---------- Chloe 3: Trinity, one brain made of every connected AI ---------- */
+const TR_ORDER = ["claude", "gemini", "chatgpt", "deepseek", "grok", "mistral", "groq", "openrouter"];
+function trJson(t) { const m = /\{[\s\S]*\}/.exec(String(t || "")); if (!m) return null; try { return JSON.parse(m[0]); } catch { try { return JSON.parse(m[0].replace(/,\s*([}\]])/g, "$1")); } catch { return null; } } }
+const trNum = v => { const n = typeof v === "number" ? v : parseFloat(String(v == null ? "" : v).replace(/[^0-9.\-]/g, "")); return Number.isFinite(n) ? n : null; };
+const trBias = v => { const t = String(v || "").toUpperCase(); return t.indexOf("BUY") === 0 || t === "LONG" ? "BUY" : t.indexOf("SELL") === 0 || t === "SHORT" ? "SELL" : "WAIT"; };
+const trTxt = (v, n) => (Array.isArray(v) ? v.join(" ") : String(v == null ? "" : v)).replace(/\s+/g, " ").trim().slice(0, n || 400);
+const trMed = a => { a = a.filter(x => x != null).sort((x, y) => x - y); return a.length ? (a.length % 2 ? a[(a.length - 1) / 2] : (a[a.length / 2 - 1] + a[a.length / 2]) / 2) : null; };
+async function c3Trinity(b) {
+  const c = await c3CfgGet(), ids = TR_ORDER.filter(id => c.keys[id]);
+  const sym = String(b.sym || "").slice(0, 20), name = String(b.name || sym).slice(0, 60), ctx = String(b.context || "").slice(0, 24000), q = String(b.question || "").slice(0, 300);
+  if (!ctx) throw new Error("No market data was sent");
+  const memberPrompt = `You are one analyst on a panel of independent AI analysts reviewing ${name} (${sym}). Use ONLY the data below. Do not invent prices, news or numbers.\n\n${ctx}\n\n${q ? "The trader also asks: " + q + "\n\n" : ""}Reply with ONE JSON object and nothing else, in exactly this shape:\n{"bias":"BUY"|"SELL"|"WAIT","confidence":0-100,"likely":"what is likely to happen next and over what time, 1-2 sentences","why":"the main reasons in 2-4 short sentences, naming the levels, trend, news or events you used","action":"what the trader should do now, 1-2 sentences","entry":number or null,"stop":number or null,"target":number or null,"risks":"what would prove you wrong"}\nRules: choose WAIT when there is no clear edge. If you choose BUY or SELL, entry, stop and target must be price levels in the same units as the data and the stop must be on the losing side. Confidence is how sure you are, not a win rate.`;
+  const t0 = Date.now();
+  const members = await Promise.all(ids.map(async id => {
+    const t1 = Date.now(), nm = (C3_AI.find(x => x.id === id) || {}).name || id;
+    try { const raw = await c3Ask(id, memberPrompt, 800), j = trJson(raw); if (!j) throw new Error("The answer was not in the expected format"); return { id, name: nm, ok: true, ms: Date.now() - t1, bias: trBias(j.bias), conf: Math.max(0, Math.min(100, Math.round(trNum(j.confidence) || 0))), likely: trTxt(j.likely, 400), why: trTxt(j.why, 600), action: trTxt(j.action, 400), entry: trNum(j.entry), stop: trNum(j.stop), target: trNum(j.target), risks: trTxt(j.risks, 400) }; }
+    catch (e) { return { id, name: nm, ok: false, ms: Date.now() - t1, error: String(e.message || e).slice(0, 140) }; }
+  }));
+  const rules = b.rules && typeof b.rules === "object" ? { name: "Chloe rules", ok: true, rules: true, bias: trBias(b.rules.bias), conf: Math.max(0, Math.min(100, Math.round(trNum(b.rules.conf) || 0))), why: trTxt(b.rules.why, 500), entry: trNum(b.rules.entry), stop: trNum(b.rules.stop), target: trNum(b.rules.target) } : null;
+  const ok = members.filter(m => m.ok), voters = rules ? ok.concat([rules]) : ok;
+  if (!voters.length) throw new Error(ids.length ? "None of your AIs answered. " + members.map(m => m.name + ": " + m.error).join(" | ") : "No AI is connected yet. Add a key in Settings, AI connectors.");
+  const votes = { BUY: 0, SELL: 0, WAIT: 0 }; voters.forEach(m => { votes[m.bias]++; });
+  const top = ["BUY", "SELL", "WAIT"].sort((x, y) => votes[y] - votes[x]), lead = top[0], tie = votes[top[0]] === votes[top[1]];
+  const bias = !tie && votes[lead] * 2 > voters.length ? lead : "WAIT";
+  const side = voters.filter(m => m.bias === bias), conf = side.length ? Math.round(side.reduce((a, m) => a + m.conf, 0) / side.length) : 0;
+  const lv = bias === "WAIT" ? { entry: null, stop: null, target: null } : { entry: trMed(side.map(m => m.entry)), stop: trMed(side.map(m => m.stop)), target: trMed(side.map(m => m.target)) };
+  const consensus = { bias, votes, agree: bias === "WAIT" ? votes.WAIT : votes[bias], total: voters.length, conf: bias === "WAIT" ? 0 : conf, ...lv };
+  // the chairman writes the final brief from what every member said
+  let brief = null, chair = null;
+  const cid = ids.find(id => ok.some(m => m.id === id));
+  if (cid) {
+    const sm = voters.map(m => `- ${m.name}: ${m.bias}, confidence ${m.conf}. ${m.likely ? "Likely: " + m.likely + " " : ""}${m.why ? "Why: " + m.why + " " : ""}${m.action ? "Action: " + m.action + " " : ""}${m.risks ? "Risks: " + m.risks : ""}${m.entry != null ? ` Levels: entry ${m.entry}, stop ${m.stop}, target ${m.target}.` : ""}`).join("\n");
+    const cp = `You are the chairman of Trinity, a panel of AI analysts looking at ${name} (${sym}). The panel voted ${votes.BUY} BUY, ${votes.SELL} SELL, ${votes.WAIT} WAIT, so the panel's call is ${bias}. Write the final brief for the trader using only the panel's reasoning and the market data summary below. Do not invent numbers.\n\nMARKET DATA SUMMARY:\n${ctx.slice(0, 5000)}\n\nPANEL:\n${sm}\n\nReply with ONE JSON object and nothing else:\n{"headline":"one plain sentence with the call","likely":"what is likely to happen and when, 2-3 sentences","why":["3 to 5 short reasons"],"action":["2 to 4 clear steps for the trader, including where to be wrong"],"watch":["2 to 3 things that would change the call"],"disagreement":"where the analysts differ, or empty"}\nKeep every item short and in plain words.`;
+    try { const raw = await c3Ask(cid, cp, 900), j = trJson(raw); if (j) { const arr = v => (Array.isArray(v) ? v : v ? [v] : []).map(x => trTxt(x, 260)).filter(Boolean).slice(0, 6); brief = { headline: trTxt(j.headline, 260), likely: trTxt(j.likely, 600), why: arr(j.why), action: arr(j.action), watch: arr(j.watch), disagreement: trTxt(j.disagreement, 300) }; chair = (C3_AI.find(x => x.id === cid) || {}).name || cid; } } catch (e) {}
+  }
+  return { sym, name, at: Date.now(), ms: Date.now() - t0, members: members.concat(rules ? [rules] : []), consensus, brief, chair };
+}
 async function c3Settings(req, res, u) {
   const p = u.pathname, c = await c3CfgGet();
   if (p === "/api/c3/settings" && req.method === "GET") return send(res, 200, await c3SettingsView());
@@ -908,6 +964,8 @@ async function api(req, res, u) {
   if (p === "/api/c3/explore") return send(res, 200, await c3Explore(q.get("topic")));
   if (p === "/api/c3/search") return send(res, 200, { results: await c3Search(q.get("q")) });
   if (p === "/api/c3/quotes") { const list = String(u.searchParams.get("syms") || "").split(",").slice(0, 30); const out = await Promise.all(list.map(c3Quote)); return send(res, 200, { quotes: out.filter(Boolean) }); }
+  if (p === "/api/c3/kv") { try { return await c3Kv(req, res, u); } catch (e) { return send(res, 400, { error: e.message }); } }
+  if (p === "/api/c3/trinity" && req.method === "POST") { try { return send(res, 200, await c3Trinity(await readBody(req, 60000))); } catch (e) { return send(res, 400, { error: e.message }); } }
   if (p === "/api/c3/settings" || p === "/api/c3/test" || p.startsWith("/api/c3/google") || p === "/api/c3/alert-test") { try { const r = await c3Settings(req, res, u); if (r !== undefined) return r; } catch (e) { return send(res, 400, { error: e.message }); } return; }
   if (p === "/api/c3/catalog") return send(res, 200, { cats: C3_CAT.map(c => ({ id: c.id, name: c.name, items: c.items.map(([sym, name]) => ({ sym, name })) })) });
   if (p === "/api/c3/fav") {
