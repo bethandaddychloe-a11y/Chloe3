@@ -83,15 +83,18 @@
 
   /* ---------- chart ---------- */
   function destroyChart() { if (S.chart) { try { S.chart.remove(); } catch {} } S.chart = null; S.candle = null; S.series = []; }
+  /* candle look: colours, body / border / wick on-off, grid and background, saved on this device */
+  const CN_PRESETS = { Classic: { bUp: "#26a69a", bDn: "#ef5350" }, TradingView: { bUp: "#089981", bDn: "#f23645" }, "Blue / red": { bUp: "#2962ff", bDn: "#f23645" }, "White / black": { bUp: "#ffffff", bDn: "#1e1e1e", brUp: "#9aa4ad", brDn: "#9aa4ad", wUp: "#9aa4ad", wDn: "#9aa4ad" }, "Yellow / purple": { bUp: "#ffd166", bDn: "#b388ff" } };
+  const cndl = () => Object.assign({ body: true, border: true, wick: true, grid: true }, lsGet("c3.cndl", {}));
   function buildChart() {
     const box = el("c3Chart"); if (!box || !LW) return;
     let range = null; try { range = S.chart && S.chart.timeScale().getVisibleLogicalRange(); } catch {}
     destroyChart();
-    const fg = css("--fg"), line = css("--line"), bg = css("--bg"), muted = css("--muted");
+    const CN = cndl(); { const w = el("c3Wrap"); if (w) { const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(CN.bg || ""); if (m) w.dataset.cbg = (0.299 * parseInt(m[1], 16) + 0.587 * parseInt(m[2], 16) + 0.114 * parseInt(m[3], 16)) < 128 ? "dark" : "light"; else delete w.dataset.cbg; } } const fg = css("--fg"), line = css("--line"), bg = CN.bg || css("--bg"), muted = css("--muted");
     const chart = LW.createChart(box, {
       autoSize: true,
       layout: { background: { type: "solid", color: bg }, textColor: muted, fontFamily: "ui-monospace, Menlo, monospace", fontSize: 11, panes: { separatorColor: line } },
-      grid: { vertLines: { color: line + "55" }, horzLines: { color: line + "55" } },
+      grid: { vertLines: { color: CN.grid ? line + "55" : "rgba(0,0,0,0)" }, horzLines: { color: CN.grid ? line + "55" : "rgba(0,0,0,0)" } },
       crosshair: { mode: LW.CrosshairMode.Normal },
       rightPriceScale: { mode: S.log ? 1 : 0, borderColor: line, scaleMargins: { top: 0.08, bottom: S.ind.vol ? 0.2 : 0.08 } },
       timeScale: { borderColor: line, timeVisible: true, secondsVisible: false, rightOffset: 8, barSpacing: 8, minBarSpacing: 0.5 },
@@ -101,12 +104,12 @@
     });
     S.chart = chart;
     const last = S.cs.length ? S.cs[S.cs.length - 1][4] : 1;
-    const pf = { type: "price", precision: precisionOf(last), minMove: Math.pow(10, -precisionOf(last)) }, B = css("--buy"), D = css("--sell"), ct = S.ct;
+    const pf = { type: "price", precision: precisionOf(last), minMove: Math.pow(10, -precisionOf(last)) }, B = CN.bUp || css("--buy"), D = CN.bDn || css("--sell"), ct = S.ct, T0 = "rgba(0,0,0,0)", brU = CN.border ? (CN.brUp || B) : T0, brD = CN.border ? (CN.brDn || D) : T0, wU = CN.wick ? (CN.wUp || B) : T0, wD = CN.wick ? (CN.wDn || D) : T0;
     if (ct === "line") S.candle = chart.addSeries(LW.LineSeries, { color: css("--accent"), lineWidth: 2, priceFormat: pf });
     else if (ct === "area") S.candle = chart.addSeries(LW.AreaSeries, { lineColor: css("--accent"), topColor: css("--accent") + "66", bottomColor: css("--accent") + "05", lineWidth: 2, priceFormat: pf });
     else if (ct === "bars") S.candle = chart.addSeries(LW.BarSeries, { upColor: B, downColor: D, priceFormat: pf });
-    else if (ct === "hollow") S.candle = chart.addSeries(LW.CandlestickSeries, { upColor: "rgba(0,0,0,0)", downColor: D, borderUpColor: B, borderDownColor: D, wickUpColor: B, wickDownColor: D, priceFormat: pf });
-    else S.candle = chart.addSeries(LW.CandlestickSeries, { upColor: B, downColor: D, borderUpColor: B, borderDownColor: D, wickUpColor: B, wickDownColor: D, priceFormat: pf });
+    else if (ct === "hollow") S.candle = chart.addSeries(LW.CandlestickSeries, { upColor: T0, downColor: CN.body ? D : T0, borderUpColor: CN.border ? (CN.brUp || B) : B, borderDownColor: CN.border ? (CN.brDn || D) : D, wickUpColor: wU === T0 ? B : wU, wickDownColor: wD === T0 ? D : wD, priceFormat: pf });
+    else S.candle = chart.addSeries(LW.CandlestickSeries, { upColor: CN.body ? B : T0, downColor: CN.body ? D : T0, borderUpColor: brU, borderDownColor: brD, wickUpColor: wU, wickDownColor: wD, priceFormat: pf });
     S.panes = 1; fillSeries();
     if (range) try { chart.timeScale().setVisibleLogicalRange(range); } catch {}
     chart.timeScale().subscribeVisibleLogicalRangeChange(() => { S.dirty = true; });
@@ -514,6 +517,18 @@
   /* ---------- indicators sheet ---------- */
   const INDS = [["On the price chart", [["vol", "Volume"], ["ema9", "EMA 9"], ["ema20", "EMA 20"], ["ema50", "EMA 50"], ["ema100", "EMA 100"], ["ema200", "EMA 200"], ["sma20", "SMA 20"], ["sma50", "SMA 50"], ["sma200", "SMA 200"], ["wma20", "WMA 20"], ["bb", "Bollinger bands"], ["vwap", "VWAP (resets each day)"], ["dc", "Donchian channel 20"], ["st", "Supertrend 10, 3"], ["ichi", "Ichimoku cloud"]]], ["In their own panel", [["rsi", "RSI 14"], ["macd", "MACD"], ["stoch", "Stochastic 14, 3, 3"], ["atr", "ATR 14"], ["cci", "CCI 20"], ["adx", "ADX 14 with DI+ and DI-"], ["willr", "Williams %R 14"], ["mom", "Momentum 10"], ["obv", "On balance volume"]]]];
   const CTYPES = [["candles", "Candles"], ["hollow", "Hollow"], ["bars", "Bars"], ["line", "Line"], ["area", "Area"], ["ha", "Heikin Ashi"]];
+  function renderCn() {
+    const C = cndl(), B = C.bUp || css("--buy"), D = C.bDn || css("--sell"), hex = v => /^#[0-9a-f]{6}$/i.test(v) ? v : "#888888";
+    const row = (lbl, tg, a, av, b, bv) => `<div class="cnR"><label class="cnT"><input type="checkbox" data-tg="${tg}"${C[tg] ? " checked" : ""}> ${lbl}</label><span><input type="color" data-col="${a}" value="${hex(av)}"> <input type="color" data-col="${b}" value="${hex(bv)}"></span></div>`;
+    el("c3CnBody").innerHTML = `<div class="c3sec">Presets</div><div class="c3grid">${Object.keys(CN_PRESETS).map(n => `<button type="button" class="c3chip" data-pre="${n}">${n}</button>`).join("")}</div>
+      <div class="cnH"><span></span><span>Up &nbsp; Down</span></div>
+      ${row("Body", "body", "bUp", B, "bDn", D)}${row("Borders", "border", "brUp", C.brUp || B, "brDn", C.brDn || D)}${row("Wick", "wick", "wUp", C.wUp || B, "wDn", C.wDn || D)}
+      <div class="c3sec">Chart</div>
+      <div class="cnR"><label class="cnT"><input type="checkbox" data-tg="grid"${C.grid ? " checked" : ""}> Grid lines</label></div>
+      <div class="cnR"><span class="cnT">Background</span><span><input type="color" data-col="bg" value="${hex(C.bg || css("--bg"))}"> <button type="button" class="c3chip" id="cnBgReset">Default</button></span></div>
+      <p class="note" style="margin:8px 0">Turn Body off for a wick-only look, or pick Hollow under Indicators, Chart type, for hollow candles.</p>
+      <div style="display:flex;gap:8px"><button type="button" class="btn small ghost" id="cnReset">Reset all</button><button type="button" class="btn small" id="cnX" style="flex:1">Done</button></div>`;
+  }
   function renderInds() {
     el("c3IndList").innerHTML = `<div class="c3sec">Chart type</div><div class="c3grid">${CTYPES.map(([k, n]) => `<button type="button" class="c3chip${S.ct === k ? " on" : ""}" data-ct="${k}">${n}</button>`).join("")}</div><label class="c3ind"><input type="checkbox" data-log="1"${S.log ? " checked" : ""}> Log price scale</label>`
       + INDS.map(([h, l]) => `<div class="c3sec">${h}</div>` + l.map(([k, n]) => `<label class="c3ind"><input type="checkbox" data-ind="${k}"${S.ind[k] ? " checked" : ""}> ${n}</label>`).join("")).join("");
@@ -622,7 +637,7 @@
   const openBs = id => { el(id).hidden = false; }, closeBs = id => { el(id).hidden = true; };
   function mount() {
     wrap = el("c3Wrap"); cv = el("c3Draw"); ctx = cv.getContext("2d");
-    for (const id of ["c3TfSheet", "c3DrawSheet", "c3Ind"]) el(id).addEventListener("click", e => { if (e.target === el(id)) closeBs(id); });
+    for (const id of ["c3TfSheet", "c3DrawSheet", "c3Ind", "c3Cn"]) el(id).addEventListener("click", e => { if (e.target === el(id)) closeBs(id); });
     el("c3TfBtn").onclick = () => openBs("c3TfSheet");
     el("c3Tfs").onclick = e => { const b = e.target.closest("[data-tf]"); if (b) { closeBs("c3TfSheet"); setTf(b.dataset.tf); } };
     el("c3DrawBtn").onclick = () => openBs("c3DrawSheet");
@@ -648,6 +663,12 @@
     el("c3Q").oninput = e => { clearTimeout(searchTimer); const q = e.target.value.trim(); searchTimer = setTimeout(() => doSearch(q), 350); };
     el("c3List").onclick = e => { const row = e.target.closest(".c3row"); if (!row) return; if (e.target.closest("[data-star]")) { toggleFav(row.dataset.sym, row.dataset.name); return; } if (sheetMode === "add") { if (!S.fav.some(f => f.sym === row.dataset.sym)) toggleFav(row.dataset.sym, row.dataset.name); closeSheet(); return; } setSym(row.dataset.sym, row.dataset.name); };
     el("c3Star").onclick = () => toggleFav(S.sym, S.name);
+    el("c3Cfg").onclick = () => { renderCn(); openBs("c3Cn"); };
+    el("c3Cn").addEventListener("click", e => { if (e.target === el("c3Cn")) closeBs("c3Cn"); });
+    let cnT = 0; const cnApply = () => { cancelAnimationFrame(cnT); cnT = requestAnimationFrame(() => buildChart()); };
+    el("c3CnBody").addEventListener("input", e => { const k = e.target.dataset.col; if (!k) return; const c = lsGet("c3.cndl", {}); c[k] = e.target.value; lsSet("c3.cndl", c); cnApply(); });
+    el("c3CnBody").addEventListener("change", e => { const k = e.target.dataset.tg; if (!k) return; const c = lsGet("c3.cndl", {}); c[k] = e.target.checked; lsSet("c3.cndl", c); buildChart(); });
+    el("c3CnBody").addEventListener("click", e => { const t = e.target; if (t.dataset.pre) { const c = Object.assign({}, lsGet("c3.cndl", {})); for (const k of ["bUp", "bDn", "brUp", "brDn", "wUp", "wDn"]) delete c[k]; Object.assign(c, CN_PRESETS[t.dataset.pre]); lsSet("c3.cndl", c); buildChart(); renderCn(); } else if (t.id === "cnReset") { lsSet("c3.cndl", {}); buildChart(); renderCn(); } else if (t.id === "cnBgReset") { const c = lsGet("c3.cndl", {}); delete c.bg; lsSet("c3.cndl", c); buildChart(); renderCn(); } else if (t.id === "cnX") closeBs("c3Cn"); });
     el("c3IndBtn").onclick = () => { renderInds(); openBs("c3Ind"); };
     el("c3IndList").onclick = e => { const b = e.target.closest("[data-ct]"); if (!b) return; S.ct = b.dataset.ct; lsSet("c3.ct", S.ct); buildChart(); renderInds(); };
     el("c3IndList").onchange = e => { if (e.target.dataset.log) { S.log = e.target.checked; lsSet("c3.log", S.log); buildChart(); return; } const k = e.target.dataset.ind; if (!k) return; S.ind[k] = e.target.checked; lsSet("c3.ind", S.ind); buildChart(); };
