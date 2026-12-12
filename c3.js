@@ -659,7 +659,6 @@
     const setRmin = on => { el("c3Replay").classList.toggle("min", on); el("c3Rmin").textContent = on ? "⌃" : "⌄"; lsSet("c3.rmin", on); S.dirty = true; };
     el("c3Rmin").onclick = () => setRmin(!el("c3Replay").classList.contains("min")); setRmin(!!lsGet("c3.rmin", false));
     try { const mq = matchMedia("(orientation:landscape) and (max-height:560px)"), f = () => { if (mq.matches) setRmin(true); }; mq.addEventListener("change", f); f(); } catch {}
-    el("c3AiBtn").onclick = () => { if (window.c3Analyse) window.c3Analyse(); };
     el("c3Rp").onclick = toggleReplay; el("c3Rn").onclick = () => { pauseReplay(); replayStep(1); }; el("c3Rb").onclick = () => { pauseReplay(); replayStep(-1); }; el("c3Rx").onclick = () => { stopReplay(); el("c3RepBtn").classList.remove("on"); };
     el("c3Rs").oninput = e => { pauseReplay(); const R = S.replay; R.i = +e.target.value; R.trade = null; replayRefresh(true); };
     el("c3Rsp").onchange = e => { S.replay.speed = +e.target.value; if (S.replay.playing) { clearInterval(S.replay.timer); S.replay.timer = setInterval(() => replayStep(1), S.replay.speed); } };
@@ -841,275 +840,6 @@
   };
   const v = document.getElementById("v-settings"); if (v && v.classList.contains("on")) window.c3SettingsShow();
 })();
-
-/* ---------- Analyse: multi-timeframe plan (4H, 1H, 15M, 5M) drawn on the chart, with the 41-step checklist ---------- */
-(function () {
-  "use strict";
-  const el = id => document.getElementById(id);
-  const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } };
-  const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
-  const fmt = p => (p == null ? "–" : p.toFixed(p < 2 ? 5 : p < 100 ? 3 : 2));
-
-  const SECTIONS = [
-    ["1. Higher-timeframe analysis", "4H · overall market direction", ["Identify the overall market structure", "Determine bullish or bearish bias", "Mark major swing highs and lows", "Identify external liquidity", "Mark important support and resistance zones"]],
-    ["2. Intermediate analysis", "1H · refine the picture", ["Confirm or challenge the 4H bias", "Identify internal market structure", "Mark important liquidity levels", "Identify whether price is trending or retracing", "Identify potential areas of interest"]],
-    ["3. Setup development", "15M · look for an opportunity", ["Identify meaningful liquidity pools", "Wait for a liquidity sweep", "Look for a valid MSS", "Confirm displacement", "Identify a potential FVG", "Check alignment with higher-timeframe context"]],
-    ["4. Entry execution", "5M · prepare the trade", ["Wait for price to retrace into the entry zone", "Confirm entry conditions", "Determine entry price", "Identify structural invalidation and SL", "Calculate position size", "Set realistic TP and calculate R:R", "Check spread and trading costs"]],
-    ["5. Risk management", "Protect trading capital", ["Risk is defined before entry", "SL is placed before or with entry", "Never widen SL to avoid a loss", "Never increase lot size to recover losses", "Never revenge trade", "Skip the trade if risk cannot be controlled"]],
-    ["6. Trade management", "After entering", ["Set price alerts where available", "Avoid constantly watching the chart", "Do not close winners out of fear", "Do not hold losers hoping for recovery", "Follow predetermined management rules", "Record the actual result"]],
-    ["7. Post-trade review", "Learn from every trade", ["Save before-and-after screenshots", "Record the setup and reasoning", "Record win, loss or breakeven", "Record actual R:R", "Calculate whether execution followed the plan", "Write down one lesson from the trade"]],
-  ];
-
-  /* ----- maths ----- */
-  function atr(cs, n) { n = n || 14; let s = 0, k = 0; for (let i = Math.max(1, cs.length - n); i < cs.length; i++) { const a = cs[i], p = cs[i - 1]; s += Math.max(a[2] - a[3], Math.abs(a[2] - p[4]), Math.abs(a[3] - p[4])); k++; } return k ? s / k : 0; }
-  function pivots(cs, k, raw) {
-    const out = [];
-    for (let i = k; i < cs.length - k; i++) {
-      let hi = true, lo = true;
-      for (let j = i - k; j <= i + k; j++) { if (j === i) continue; if (cs[j][2] >= cs[i][2]) hi = false; if (cs[j][3] <= cs[i][3]) lo = false; }
-      if (hi) out.push({ i, t: cs[i][0], p: cs[i][2], k: "H" }); else if (lo) out.push({ i, t: cs[i][0], p: cs[i][3], k: "L" });
-    }
-    if (raw) return out;
-    const m = [];   // keep alternating points, the more extreme one when two of a kind are neighbours
-    for (const x of out) { const l = m[m.length - 1]; if (l && l.k === x.k) { if ((x.k === "H" && x.p > l.p) || (x.k === "L" && x.p < l.p)) m[m.length - 1] = x; } else m.push(x); }
-    return m;
-  }
-  function structure(sw) {
-    const H = sw.filter(x => x.k === "H").slice(-2), L = sw.filter(x => x.k === "L").slice(-2);
-    if (H.length < 2 || L.length < 2) return { bias: "range", txt: "not enough swings" };
-    const hh = H[1].p > H[0].p, hl = L[1].p > L[0].p;
-    if (hh && hl) return { bias: "bull", txt: "higher highs and higher lows" };
-    if (!hh && !hl) return { bias: "bear", txt: "lower highs and lower lows" };
-    return { bias: "range", txt: hh ? "higher high but a lower low" : "lower high but a higher low" };
-  }
-  function clusters(sw, tol) {
-    const out = [];
-    for (const x of sw) { const c = out.find(z => Math.abs(z.p - x.p) <= tol && z.k === x.k); if (c) { c.n++; c.p = (c.p * (c.n - 1) + x.p) / c.n; c.t0 = Math.min(c.t0, x.t); c.hi = Math.max(c.hi, x.p); c.lo = Math.min(c.lo, x.p); } else out.push({ p: x.p, k: x.k, n: 1, t0: x.t, hi: x.p, lo: x.p }); }
-    return out;
-  }
-  function fvgs(cs, from, dir) {
-    const out = [];
-    for (let i = Math.max(1, from); i < cs.length - 1; i++) {
-      const a = cs[i - 1], b = cs[i], c = cs[i + 1];
-      if (dir === "bull" && a[2] < c[3]) out.push({ i, lo: a[2], hi: c[3], t: b[0] });
-      if (dir === "bear" && a[3] > c[2]) out.push({ i, lo: c[2], hi: a[3], t: b[0] });
-    }
-    return out;
-  }
-  const rsi14 = cs => { let g = 0, l = 0; const n = 14; if (cs.length < n + 1) return 50; for (let i = cs.length - n; i < cs.length; i++) { const d = cs[i][4] - cs[i - 1][4]; if (d > 0) g += d; else l -= d; } return l === 0 ? 100 : 100 - 100 / (1 + g / l); };
-
-  /* ----- the engine ----- */
-  function analyse(D, cal, sym, account) {
-    const R = { items: {}, draw: [], notes: {}, plan: null, verdict: "wait", dir: null, miss: [] };
-    const ok = (id, d) => { R.items[id] = { s: "ok", d }; }, no = (id, d) => { R.items[id] = { s: "no", d }; }, chk = (id, d) => { R.items[id] = { s: "check", d }; };
-    const c4 = D["4h"].slice(-160), c1 = D["1h"].slice(-200), c15 = D["15m"].slice(-260), c5 = D["5m"].slice(-200);
-    const price = c5.length ? c5[c5.length - 1][4] : c15[c15.length - 1][4], now = (c5.length ? c5[c5.length - 1][0] : c15[c15.length - 1][0]);
-    const a4 = atr(c4), a1 = atr(c1), a15 = atr(c15), a5 = atr(c5);
-    const right = now + 15 * 3600;   // how far zones reach to the right of the last candle
-    const ZONE = { sup: "#26a69a", res: "#ef5350" };
-
-    /* 1. 4H */
-    const sw4 = pivots(c4, 3), st4 = structure(sw4);
-    ok("1.0", st4.txt); R.items["1.0"] = { s: sw4.length >= 4 ? "ok" : "no", d: `4H structure: ${st4.txt}` };
-    R.items["1.1"] = { s: st4.bias !== "range" ? "ok" : "no", d: st4.bias === "bull" ? "Bullish bias" : st4.bias === "bear" ? "Bearish bias" : "No clear bias: the 4H is ranging" };
-    R.items["1.2"] = { s: sw4.length >= 4 ? "ok" : "no", d: `${sw4.length} swing points marked` };
-    sw4.slice(-8).forEach(x => R.draw.push({ type: "text", pts: [{ t: x.t, p: x.p }], text: x.k === "H" ? "▼" : "▲", color: "#9aa4b2", noSel: 1 }));
-    const hs4 = sw4.filter(x => x.k === "H"), ls4 = sw4.filter(x => x.k === "L");
-    const maxH = hs4.length ? hs4.reduce((a, b) => (b.p > a.p ? b : a)) : null, minL = ls4.length ? ls4.reduce((a, b) => (b.p < a.p ? b : a)) : null;
-    const ext = { bsl: [], ssl: [] };
-    clusters(sw4.filter(x => x.k === "H"), a4 * 0.4).filter(z => z.p > price).sort((a, b) => a.p - b.p).slice(0, 2).forEach(z => ext.bsl.push(z));
-    clusters(sw4.filter(x => x.k === "L"), a4 * 0.4).filter(z => z.p < price).sort((a, b) => b.p - a.p).slice(0, 2).forEach(z => ext.ssl.push(z));
-    if (maxH && maxH.p > price && !ext.bsl.some(z => Math.abs(z.p - maxH.p) < a4 * 0.4)) ext.bsl.push({ p: maxH.p, k: "H", n: 1 });
-    if (minL && minL.p < price && !ext.ssl.some(z => Math.abs(z.p - minL.p) < a4 * 0.4)) ext.ssl.push({ p: minL.p, k: "L", n: 1 });
-    ext.bsl.sort((a, b) => a.p - b.p); ext.ssl.sort((a, b) => b.p - a.p);
-    ext.bsl.forEach(z => R.draw.push({ type: "hline", pts: [{ t: now, p: z.p }], color: "#ef5350", label: z.n > 1 ? "EQH 4H" : "4H high", dash: 1 }));
-    ext.ssl.forEach(z => R.draw.push({ type: "hline", pts: [{ t: now, p: z.p }], color: "#26a69a", label: z.n > 1 ? "EQL 4H" : "4H low", dash: 1 }));
-    R.items["1.3"] = { s: ext.bsl.length + ext.ssl.length ? "ok" : "no", d: `Buy-side above ${ext.bsl[0] ? fmt(ext.bsl[0].p) : "none"}, sell-side below ${ext.ssl[0] ? fmt(ext.ssl[0].p) : "none"}` };
-    const zs = clusters(sw4, a4 * 0.5).filter(z => z.n >= 2).sort((a, b) => Math.abs(a.p - price) - Math.abs(b.p - price)).slice(0, 3);
-    zs.forEach(z => { const half = a4 * 0.25; R.draw.push({ type: "rect", pts: [{ t: z.t0, p: z.p + half }, { t: right, p: z.p - half }], color: z.p > price ? ZONE.res : ZONE.sup, label: z.p > price ? "Resistance" : "Support" }); });
-    R.items["1.4"] = { s: zs.length ? "ok" : "no", d: zs.length ? `${zs.length} zone${zs.length > 1 ? "s" : ""} where price turned at least twice` : "No level was tested twice" };
-    // trendlines through the last two swing highs and the last two swing lows
-    const H2 = hs4.slice(-2), L2 = ls4.slice(-2);
-    if (H2.length === 2) R.draw.push({ type: "ray", pts: [{ t: H2[0].t, p: H2[0].p }, { t: H2[1].t, p: H2[1].p }], color: H2[1].p < H2[0].p ? "#ef5350" : "#26a69a", label: H2[1].p < H2[0].p ? "Falling resistance" : "Rising trendline" });
-    if (L2.length === 2) R.draw.push({ type: "ray", pts: [{ t: L2[0].t, p: L2[0].p }, { t: L2[1].t, p: L2[1].p }], color: L2[1].p > L2[0].p ? "#26a69a" : "#ef5350", label: L2[1].p > L2[0].p ? "Rising support" : "Falling trendline" });
-    R.notes.tech4 = st4.txt;
-
-    /* 2. 1H */
-    const sw1 = pivots(c1, 3), st1 = structure(sw1);
-    R.items["2.0"] = { s: "ok", d: st4.bias === "range" ? `4H is ranging. 1H is ${st1.bias === "bull" ? "bullish" : st1.bias === "bear" ? "bearish" : "ranging"}` : st1.bias === st4.bias ? "The 1H agrees with the 4H" : st1.bias === "range" ? "The 1H is ranging, so it neither confirms nor challenges" : "The 1H disagrees with the 4H, so this is a pullback or a turn" };
-    R.items["2.1"] = { s: sw1.length >= 4 ? "ok" : "no", d: `1H structure: ${st1.txt}` };
-    const dayHL = (() => { const d0 = Math.floor((now + 0) / 86400) * 86400, prev = c1.filter(x => x[0] >= d0 - 86400 && x[0] < d0); return prev.length ? { h: Math.max(...prev.map(x => x[2])), l: Math.min(...prev.map(x => x[3])) } : null; })();
-    const eq1 = clusters(sw1, a1 * 0.3).filter(z => z.n >= 2);
-    eq1.slice(-3).forEach(z => R.draw.push({ type: "hline", pts: [{ t: now, p: z.p }], color: z.k === "H" ? "#ff9a5c" : "#5cc0ff", label: z.k === "H" ? "EQH 1H" : "EQL 1H", dash: 1 }));
-    if (dayHL) { R.draw.push({ type: "hline", pts: [{ t: now, p: dayHL.h }], color: "#c6a0ff", label: "PDH", dash: 1 }); R.draw.push({ type: "hline", pts: [{ t: now, p: dayHL.l }], color: "#c6a0ff", label: "PDL", dash: 1 }); }
-    R.items["2.2"] = { s: eq1.length || dayHL ? "ok" : "no", d: `${eq1.length} equal high/low group${eq1.length === 1 ? "" : "s"}${dayHL ? `, previous day ${fmt(dayHL.h)} / ${fmt(dayHL.l)}` : ""}` };
-    const lastLeg = sw1.length >= 2 ? (sw1[sw1.length - 1].p > sw1[sw1.length - 2].p ? "up" : "down") : null, biasUp = st4.bias === "bull" ? "up" : st4.bias === "bear" ? "down" : null;
-    R.items["2.3"] = { s: lastLeg ? "ok" : "no", d: !lastLeg ? "Not enough 1H swings" : biasUp ? (lastLeg === biasUp ? "Trending with the 4H bias" : "Retracing against the 4H bias, which is where entries form") : `The last 1H leg is ${lastLeg}` };
-    let dir = st4.bias !== "range" ? st4.bias : null;       // trade only with the 4H bias
-    const dirName = dir === "bull" ? "BUY" : dir === "bear" ? "SELL" : null;
-    const f1 = dir ? fvgs(c1, c1.length - 60, dir).filter(g => (dir === "bull" ? price >= g.lo - a1 : price <= g.hi + a1)).slice(-1)[0] : null;
-    if (f1) R.draw.push({ type: "rect", pts: [{ t: f1.t, p: f1.hi }, { t: right, p: f1.lo }], color: "#4cb7ff", label: "1H FVG" });
-    R.items["2.4"] = { s: f1 ? "ok" : "no", d: f1 ? `1H imbalance ${fmt(f1.lo)} to ${fmt(f1.hi)}` : dir ? "No fresh 1H imbalance in the bias direction" : "No bias, so no area to follow" };
-
-    /* 3. 15M */
-    const sw15 = pivots(c15, 2, true);
-    let sweep = null, mss = null, disp = null, fvg = null, pool = null;
-    if (dir) {
-      const want = dir === "bull" ? "L" : "H", look = c15.length - 60;
-      const pools = sw15.filter(x => x.k === want && x.i >= look - 60 && x.i < c15.length - 3);
-      R.dbg = { pools: pools.map(x => [x.i, +x.p.toFixed(2)]), n: c15.length };
-      R.items["3.0"] = { s: pools.length ? "ok" : "no", d: `${pools.length} ${dir === "bull" ? "sell" : "buy"}-side pool${pools.length === 1 ? "" : "s"} on the 15M` };
-      pools.slice(-3).forEach(z => R.draw.push({ type: "hline", pts: [{ t: now, p: z.p }], color: "#e0b341", label: dir === "bull" ? "15M lows" : "15M highs", dash: 1 }));
-      // most recent sweep: a candle that wicks through a pool then closes back inside, within the last 40 bars
-      for (let i = c15.length - 2; i >= c15.length - 40 && !sweep; i--) {
-        for (const z of pools.filter(z => z.i < i - 1).reverse()) {
-          const b = c15[i];
-          if (dir === "bull" ? (b[3] < z.p && b[4] > z.p) : (b[2] > z.p && b[4] < z.p)) { sweep = { i, pool: z, ext: dir === "bull" ? b[3] : b[2] }; break; }
-        }
-      }
-      R.items["3.1"] = { s: sweep ? "ok" : "no", d: sweep ? `${dir === "bull" ? "Sell" : "Buy"}-side liquidity at ${fmt(sweep.pool.p)} was swept` : `No ${dir === "bull" ? "low" : "high"} swept in the last 40 bars` };
-      if (sweep) {
-        R.draw.push({ type: "text", pts: [{ t: c15[sweep.i][0], p: sweep.ext }], text: "Sweep", color: "#e0b341", noSel: 1 });
-        const before = sw15.filter(x => x.k === (dir === "bull" ? "H" : "L") && x.i < sweep.i).slice(-1)[0];
-        if (before) for (let j = sweep.i + 1; j < c15.length; j++) { if (dir === "bull" ? c15[j][4] > before.p : c15[j][4] < before.p) { mss = { i: j, lvl: before.p, t0: before.t }; break; } }
-        R.items["3.2"] = { s: mss ? "ok" : "no", d: mss ? `Closed ${dir === "bull" ? "above" : "below"} ${fmt(mss.lvl)} after the sweep` : `Price has not closed ${dir === "bull" ? "above" : "below"} the last swing yet` };
-        if (mss) {
-          R.draw.push({ type: "trend", pts: [{ t: mss.t0, p: mss.lvl }, { t: c15[mss.i][0], p: mss.lvl }], color: "#ffd166", label: "MSS" });
-          for (let j = sweep.i; j <= Math.min(c15.length - 1, mss.i + 2); j++) { const b = c15[j], body = Math.abs(b[4] - b[1]); if (body >= 1.2 * a15 && (dir === "bull" ? b[4] > b[1] : b[4] < b[1])) { disp = { i: j }; break; } }
-          R.items["3.3"] = { s: disp ? "ok" : "no", d: disp ? "A strong candle moved with the break" : "The break was weak: no big candle with it" };
-          const g = fvgs(c15, sweep.i, dir).filter(x => x.i >= sweep.i && x.i <= mss.i + 2 && (dir === "bull" ? price > x.lo - a15 * 2 : price < x.hi + a15 * 2));
-          fvg = g.length ? g[g.length - 1] : null;
-          R.items["3.4"] = { s: fvg ? "ok" : "no", d: fvg ? `Imbalance ${fmt(fvg.lo)} to ${fmt(fvg.hi)}` : "No unfilled gap was left by the move" };
-          if (fvg) R.draw.push({ type: "rect", pts: [{ t: fvg.t, p: fvg.hi }, { t: right, p: fvg.lo }], color: dir === "bull" ? "#26a69a" : "#ef5350", label: "Entry zone (FVG)" });
-        } else { no("3.3", "Needs the MSS first"); no("3.4", "Needs the MSS first"); }
-      } else { no("3.2", "Needs a sweep first"); no("3.3", "Needs the MSS first"); no("3.4", "Needs the MSS first"); }
-    } else { no("3.0", "No 4H bias"); no("3.1", "No 4H bias"); no("3.2", "No 4H bias"); no("3.3", "No 4H bias"); no("3.4", "No 4H bias"); }
-    const align = dir && st1.bias !== (dir === "bull" ? "bear" : "bull");
-    R.items["3.5"] = { s: align ? "ok" : "no", d: !dir ? "The 4H has no direction, so there is no context to align with" : align ? "The setup points the same way as the 4H" + (st1.bias === dir ? " and the 1H" : "") : "The 1H points against the setup" };
-
-    /* 4. 5M entry */
-    const valid = !!(dir && sweep && mss && disp && fvg && align);
-    if (valid) {
-      const zLo = fvg.lo, zHi = fvg.hi, mid = (zLo + zHi) / 2, buy = dir === "bull";
-      const inZone = price >= zLo - a5 * 0.3 && price <= zHi + a5 * 0.3, past = buy ? price < zLo - a5 : price > zHi + a5;
-      const last = c5[c5.length - 1], conf = last && (buy ? last[4] > last[1] : last[4] < last[1]);
-      R.items["4.0"] = { s: inZone ? "ok" : "no", d: inZone ? "Price is inside the zone now" : past ? "Price fell through the zone: the idea may be dead" : `Waiting for ${fmt(buy ? zHi : zLo)} to be reached` };
-      R.items["4.1"] = { s: inZone && conf ? "ok" : "no", d: inZone ? (conf ? "The last 5M candle closed in the trade direction" : "Wait for a 5M close in the trade direction") : "Not in the zone yet" };
-      const entry = mid, sl = buy ? Math.min(sweep.ext, zLo) - 0.15 * a15 : Math.max(sweep.ext, zHi) + 0.15 * a15, risk = Math.abs(entry - sl);
-      R.items["4.2"] = { s: "ok", d: `Limit entry at the zone middle, ${fmt(entry)}` };
-      R.items["4.3"] = { s: "ok", d: `Stop ${fmt(sl)}, just beyond the sweep. If price closes there the idea is wrong` };
-      const lvls = (buy ? ext.bsl.map(z => z.p).filter(p => p > entry) : ext.ssl.map(z => z.p).filter(p => p < entry)).sort((a, b) => (buy ? a - b : b - a));
-      let tp = lvls.find(p => Math.abs(p - entry) / risk >= 2), real = !!tp; if (!tp) tp = buy ? entry + 2 * risk : entry - 2 * risk;
-      const rr = Math.abs(tp - entry) / risk, riskUsd = account.balance * account.pct / 100, units = risk > 0 ? riskUsd / risk : 0;
-      R.items["4.4"] = { s: units > 0 ? "ok" : "no", d: `Risking $${riskUsd.toFixed(2)} → ${units < 1 ? units.toFixed(4) : units.toFixed(2)} units (1 unit = 1 whole ${sym.includes("BTC") ? "coin" : "unit of price"}). Convert to your broker's lots` };
-      R.items["4.5"] = { s: real ? "ok" : "no", d: real ? `Target ${fmt(tp)} at the next 4H liquidity, R:R ${rr.toFixed(2)}` : `No 4H liquidity gives 2R, so the target is a flat 2R at ${fmt(tp)}` };
-      chk("4.6", `The stop is ${(risk / a5).toFixed(1)}× a 5M candle. Check your broker's spread is a small fraction of ${fmt(risk)}`);
-      R.items["5.0"] = { s: "ok", d: `Risk is fixed at $${riskUsd.toFixed(2)} (${account.pct}% of $${account.balance})` };
-      R.plan = { dir: buy ? "BUY" : "SELL", entry, sl, tp, rr, riskUsd, units, zLo, zHi, ready: inZone && conf, state: past ? "dead" : inZone ? (conf ? "ready" : "in zone") : "waiting" };
-      R.draw.push({ type: buy ? "long" : "short", pts: [{ t: now, p: entry }], sl, tp, w: 6 * 3600 });
-      R.verdict = past ? "wait" : "setup"; R.dir = R.plan.dir;
-      if (past) R.miss.push("Price already went through the entry zone");
-    } else {
-      ["4.0", "4.1", "4.2", "4.3", "4.4", "4.5"].forEach(i => no(i, "No valid setup yet"));
-      chk("4.6", "Check spread once there is a setup");
-      no("5.0", "There is no trade to size");
-      if (!dir) R.miss.push("The 4H has no clear direction");
-      else { if (!sweep) R.miss.push(`No ${dir === "bull" ? "sell" : "buy"}-side sweep on the 15M`); else if (!mss) R.miss.push("No market structure shift after the sweep"); else if (!disp) R.miss.push("No displacement candle"); else if (!fvg) R.miss.push("No entry gap"); if (!align) R.miss.push("The 1H disagrees"); }
-    }
-
-    /* analysts */
-    const dd = c15.slice(-96), chg = dd.length ? (price - dd[0][4]) / dd[0][4] * 100 : 0, rs = rsi14(c1), vol = a15 / (atr(c15, 80) || a15);
-    const near = (cal || []).filter(e => e.impact === "High" && e.t * 1 > Date.now() - 1800000 && e.t < Date.now() + 24 * 3600000 && relevant(sym, e.cur));
-    const soon = near.find(e => e.t < Date.now() + 3600000);
-    R.analysts = [
-      ["Technical", `4H ${st4.bias === "bull" ? "bullish" : st4.bias === "bear" ? "bearish" : "ranging"} (${st4.txt}). 1H ${st1.bias === "bull" ? "bullish" : st1.bias === "bear" ? "bearish" : "ranging"}.`],
-      ["Liquidity", sweep ? `${dir === "bull" ? "Sell" : "Buy"}-side liquidity swept at ${fmt(sweep.pool.p)}. Targets: ${dir === "bull" ? (ext.bsl[0] ? fmt(ext.bsl[0].p) : "none above") : (ext.ssl[0] ? fmt(ext.ssl[0].p) : "none below")}.` : `Buy-side above ${ext.bsl[0] ? fmt(ext.bsl[0].p) : "none"}, sell-side below ${ext.ssl[0] ? fmt(ext.ssl[0].p) : "none"}. No fresh sweep.`],
-      ["Macro", near.length ? `High-impact news in the next 24h: ${near.slice(0, 3).map(e => `${e.cur} ${e.title} (${new Date(e.t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})`).join("; ")}.${soon ? " One is inside the next hour: stand aside." : ""}` : "No high-impact news found for this instrument's currencies in the next 24h."],
-      ["Sentiment", `Price-based only: ${chg >= 0 ? "+" : ""}${chg.toFixed(2)}% over the last day, 1H RSI ${rs.toFixed(0)} (${rs > 70 ? "stretched up" : rs < 30 ? "stretched down" : "neutral"}), volatility ${vol > 1.3 ? "high" : vol < 0.7 ? "quiet" : "normal"}. No headline or positioning feed yet.`],
-    ];
-    R.soon = !!soon; R.price = price; R.bias = st4.bias;
-    if (soon) R.miss.push("High-impact news is due within the hour");
-    return R;
-  }
-  function relevant(sym, cur) { const s = sym.toUpperCase(); if (cur === "USD") return true; const m = { EUR: "EUR", GBP: "GBP", JPY: "JPY", AUD: "AUD", CAD: "CAD", CHF: "CHF", NZD: "NZD" }; return !!m[cur] && s.includes(m[cur]); }
-
-  /* ----- sheet ----- */
-  let sheet = null, last = null, busy = false;
-  const key = () => "c3.chk." + window.c3.sym();
-  function manual() { return lsGet(key(), {}); }
-  function sectionRows() {
-    const man = manual(); let n = 0, tot = 0, idx = 0;
-    const html = SECTIONS.map(([title, sub, items], si) => {
-      const rows = items.map((t, ii) => {
-        const id = `${si + 1}.${ii}`, auto = last && last.items[id], done = man[id] || (auto && auto.s === "ok" && !man["x" + id]);
-        const isAuto = auto && (auto.s === "ok" || auto.s === "no"); tot++; if (done) n++;
-        return `<label class="ck"><input type="checkbox" data-id="${id}"${done ? " checked" : ""}${isAuto && auto.s === "ok" ? " disabled" : ""}><span><b class="${auto ? (auto.s === "ok" ? "okc" : auto.s === "no" ? "noc" : "") : ""}">${esc(t)}</b>${auto ? `<i>${esc(auto.d)}</i>` : ""}</span></label>`;
-      }).join("");
-      return `<details class="ckS"${si < 4 ? " open" : ""}><summary>${esc(title)} <small>${esc(sub)}</small></summary>${rows}</details>`;
-    }).join("");
-    return { html, n, tot };
-  }
-  function render() {
-    if (!sheet) return;
-    const R = last, acct = lsGet("c3.acct", { balance: 185, pct: 1 }), body = sheet.querySelector(".in");
-    if (!R) { body.innerHTML = `<h3>Chloe's plan</h3><p class="note" id="aiMsg">Analysing…</p>`; return; }
-    const sr = sectionRows(), pct = Math.round(sr.n / sr.tot * 100), P = R.plan;
-    const head = R.verdict === "setup" ? `<div class="aiV ${P.dir === "BUY" ? "b" : "s"}"><b>${P.dir} setup</b><span>${P.state === "ready" ? "Entry conditions are met" : P.state === "in zone" ? "In the zone, wait for a 5M close" : "Wait for price to come back to the zone"}</span></div>` : `<div class="aiV w"><b>WAIT</b><span>${esc(R.miss.join(". ") || "No valid setup")}</span></div>`;
-    const plan = P ? `<div class="aiP"><div><span>Entry</span><b>${fmt(P.entry)}</b></div><div><span>Stop</span><b class="sell">${fmt(P.sl)}</b></div><div><span>Target</span><b class="buy">${fmt(P.tp)}</b></div><div><span>R:R</span><b>${P.rr.toFixed(2)}</b></div></div>` : "";
-    body.innerHTML = `<h3>Chloe's plan · ${esc(window.c3.sym())}</h3>${head}${plan}
-      <div class="aiA">${R.analysts.map(a => `<p><b>${a[0]}</b> ${esc(a[1])}</p>`).join("")}</div>
-      <p class="note" style="margin:10px 0 4px">Account for sizing: $ <input type="number" id="aiBal" value="${acct.balance}" style="width:84px"> risk % <input type="number" id="aiPct" value="${acct.pct}" step="0.25" style="width:64px"></p>
-      <h3 style="margin-top:12px">Checklist <small>${sr.n} of ${sr.tot} · ${pct}%</small></h3><div class="aiBar"><i style="width:${pct}%"></i></div>${sr.html}
-      <div class="actions" style="margin-top:12px;gap:8px;flex-wrap:wrap"><button class="btn primary" id="aiShow" type="button">Show on chart</button><button class="btn" id="aiRe" type="button">Analyse again</button>${P ? `<button class="btn" id="aiSave" type="button">Save plan</button>` : ""}<button class="btn" id="aiClr" type="button">Clear drawings</button></div>
-      <p class="foot">Rule-based plan from free delayed prices. It is a map for your own decision, not advice, and it has not been proven to make money.</p>`;
-  }
-  function ensureSheet() {
-    if (sheet) return;
-    const st = document.createElement("style");
-    st.textContent = `.aiV{border-radius:12px;padding:12px;margin-bottom:10px;border:1px solid var(--line);display:flex;flex-direction:column;gap:2px}.aiV.b{border-color:var(--buy)}.aiV.s{border-color:var(--sell)}.aiV b{font-size:18px}.aiV.b b{color:var(--buy)}.aiV.s b{color:var(--sell)}.aiV span{font-size:13px;color:var(--muted)}
-.aiP{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:10px}.aiP div{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:8px 4px;text-align:center}.aiP span{display:block;font-size:11px;color:var(--muted)}.aiP b{font:700 13px var(--font-mono,monospace)}
-.aiA p{margin:6px 0;font-size:13px;line-height:1.4}.aiA b{display:inline-block;min-width:74px}
-.aiBar{height:8px;border-radius:99px;background:var(--surface-2);overflow:hidden;margin:6px 0 10px}.aiBar i{display:block;height:100%;background:var(--accent)}
-.ckS{border-top:1px solid var(--line);padding:8px 0}.ckS summary{font-weight:700;font-size:14px;cursor:pointer}.ckS summary small{font-weight:400;color:var(--muted);font-size:12px}
-.ck{display:flex;gap:10px;align-items:flex-start;padding:7px 0;font-size:13px}.ck input{margin-top:3px;width:18px;height:18px;flex:none}.ck i{display:block;font-style:normal;font-size:12px;color:var(--muted)}.okc{color:var(--buy)}.noc{color:var(--fg)}
-.c3bs h3 small{font-weight:400;color:var(--muted);font-size:12px}`;
-    document.head.appendChild(st);
-    sheet = document.createElement("div"); sheet.className = "c3bs"; sheet.id = "c3AiSheet"; sheet.hidden = true; sheet.innerHTML = `<div class="in" style="max-height:88vh"></div>`;
-    document.body.appendChild(sheet);
-    sheet.addEventListener("click", async e => {
-      if (e.target === sheet || e.target.id === "aiShow") { sheet.hidden = true; return; }
-      if (e.target.id === "aiRe") { run(); return; }
-      if (e.target.id === "aiClr") { window.c3.clearAi(); return; }
-      if (e.target.id === "aiSave") { const L = lsGet("c3.plans", []); L.push({ sym: window.c3.sym(), at: Date.now(), plan: last.plan, bias: last.bias }); lsSet("c3.plans", L.slice(-100)); const m = manual(); m["7.1"] = true; lsSet(key(), m); e.target.textContent = "Saved"; render(); }
-    });
-    sheet.addEventListener("change", e => {
-      const id = e.target.dataset && e.target.dataset.id;
-      if (id) { const m = manual(); if (e.target.checked) { m[id] = true; delete m["x" + id]; } else { delete m[id]; m["x" + id] = true; } lsSet(key(), m); render(); return; }
-      if (e.target.id === "aiBal" || e.target.id === "aiPct") { lsSet("c3.acct", { balance: Math.max(1, +el("aiBal").value || 185), pct: Math.max(0.1, Math.min(10, +el("aiPct").value || 1)) }); }
-    });
-  }
-  async function run() {
-    if (busy) return; busy = true; ensureSheet(); last = null; sheet.hidden = false; render();
-    const msg = t => { const m = el("aiMsg"); if (m) m.textContent = t; };
-    try {
-      const sym = window.c3.sym(), tfs = ["4h", "1h", "15m", "5m"], D = {};
-      msg("Reading the 4H, 1H, 15M and 5M charts…");
-      const rs = await Promise.all(tfs.map(tf => window.api(`/api/c3/candles?sym=${encodeURIComponent(sym)}&tf=${tf}`)));
-      tfs.forEach((tf, i) => { D[tf] = rs[i].cs; });
-      if (D["4h"].length < 30 || D["15m"].length < 60 || D["5m"].length < 20) throw new Error("Not enough price history for " + sym);
-      let cal = []; try { cal = (await window.api("/api/calendar")).events || []; } catch {}
-      const m = manual(); for (const k of Object.keys(m)) if (/^[1-7]\.\d$/.test(k) && !m[k]) delete m[k];
-      last = analyse(D, cal, sym, lsGet("c3.acct", { balance: 185, pct: 1 }));
-      window.c3.addDrawings(last.draw.map(d => d.noSel ? Object.assign({}, d) : d));
-      render();
-    } catch (e) { last = null; if (sheet) sheet.querySelector(".in").innerHTML = `<h3>Chloe's plan</h3><p class="status err">${esc(e.message || "Could not analyse")}</p><div class="actions"><button class="btn" id="aiRe" type="button">Try again</button></div>`; }
-    finally { busy = false; }
-  }
-  window.c3Analyse = run;
-  window.c3AnalyseEngine = analyse; window.c3AnalyseEngine.pivots = pivots; window.c3AnalyseEngine.structure = structure;
-})();
-
 
 /* ---------- Explore tab: news, world events and social posts that can move markets ---------- */
 (function () {
@@ -1331,7 +1061,6 @@
     step = "Checking news and events…"; draw();
     let cal = []; try { cal = (await window.api("/api/calendar")).events || []; } catch {}
     let rules = null;
-    try { if (D["4h"].length >= 30 && D["15m"].length >= 60 && D["5m"].length >= 20 && window.c3AnalyseEngine) { const R = window.c3AnalyseEngine({ "4h": D["4h"], "1h": D["1h"], "15m": D["15m"], "5m": D["5m"] }, cal, s, lsGet("c3.acct", { balance: 185, pct: 1 })); const p = R.plan; const miss = (R.miss || []).slice(0, 4).join("; "); const why = p ? `Setup ${p.dir} (${p.state}) with entry ${fmt(p.entry)}, stop ${fmt(p.sl)}, target ${fmt(p.tp)}, reward to risk ${fmt(p.rr)}.` : `No valid setup. ${miss}`; L.push("Chloe rule engine (ICT-style checklist: 4H bias, liquidity sweep, structure shift, entry zone): " + why + " " + (R.analysts || []).map(a => a[0] + ": " + a[1]).join(" ")); rules = { bias: p && !p.dead && p.state !== "dead" ? p.dir : "WAIT", conf: p ? (p.ready ? 70 : 55) : 40, why, entry: p && p.entry, stop: p && p.sl, target: p && p.tp }; } } catch {}
     const soon = cal.filter(x => x.t > Date.now() - 3600e3 && x.t < Date.now() + 48 * 3600e3 && x.impact !== "Low").slice(0, 12);
     L.push("Scheduled news in the next 48 hours: " + (soon.length ? soon.map(x => `${x.cur} ${x.title} (${x.impact}, ${tsf(x.t / 1000)} UTC, forecast ${x.forecast || "n/a"}, previous ${x.previous || "n/a"})`).join("; ") : "none in the feed."));
     let heads = []; try { heads = ((await window.api("/api/c3/explore?topic=all")).items || []).slice(0, 14); } catch {}
@@ -1343,7 +1072,7 @@
     if (busy) return; busy = true; err = ""; res = null; draw();
     try {
       const c = await context(); step = "Asking your AIs… this can take up to a minute"; draw();
-      res = await window.api("/api/c3/trinity", { method: "POST", body: JSON.stringify({ sym: c.sym, name, context: c.text, rules: c.rules, question }) });
+      res = await window.api("/api/c3/trinity", { method: "POST", body: JSON.stringify({ sym: c.sym, name, context: c.text, question }) });
       res.price = c.price; hist.unshift({ sym: res.sym, name: res.name, at: res.at, bias: res.consensus.bias, conf: res.consensus.conf, price: c.price, entry: res.consensus.entry, stop: res.consensus.stop, target: res.consensus.target }); hist = hist.slice(0, 20); lsSet("c3.trinity", hist);
     } catch (e) { err = e.locked ? "Enter your access code first." : e.message; if (e.locked && window.showUnlock) window.showUnlock(); }
     busy = false; step = ""; draw();
@@ -1353,9 +1082,9 @@
   function draw() {
     const box = el("trBox"); if (!box) return; const s = sym || (window.c3 && window.c3.sym()) || "GC=F", nm = (window.c3 && window.c3.state.sym === s && window.c3.state.name) || name || s;
     const on = provs ? provs.filter(p => p.connected) : [];
-    let h = `<h2 class="h-sec" style="margin:0 0 4px">Trinity</h2><p class="note" style="margin:0 0 10px">One brain made of all your connected AIs plus Chloe's own rules. Each reads the same charts, news and events, votes, and a chairman writes the final brief.</p>
+    let h = `<h2 class="h-sec" style="margin:0 0 4px">Trinity</h2><p class="note" style="margin:0 0 10px">One brain made of all your connected AIs. Each reads the same charts, news and events, votes, and a chairman writes the final brief.</p>
       <button type="button" class="pickBtn" id="trPick">${window.c3Icon ? window.c3Icon(s, true) : ""}<div><b>${esc(window.c3DispSym ? window.c3DispSym(s) : s)}</b><span class="s">${esc(nm)}</span></div><i>Change ▾</i></button>
-      <div class="trv" style="margin-bottom:10px"><b>Panel</b><div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">${on.length ? on.map(p => `<span class="c3chip" style="pointer-events:none">${esc(p.name)}</span>`).join("") : `<span class="note">${provs ? "No AI connected yet." : "Loading…"}</span>`}<span class="c3chip" style="pointer-events:none">Chloe rules</span></div>${on.length ? "" : `<p class="note">Add at least one key in Settings, AI connectors (Gemini, Groq and OpenRouter have free tiers). With more AIs the panel is stronger.</p>`}</div>
+      <div class="trv" style="margin-bottom:10px"><b>Panel</b><div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">${on.length ? on.map(p => `<span class="c3chip" style="pointer-events:none">${esc(p.name)}</span>`).join("") : `<span class="note">${provs ? "No AI connected yet." : "Loading…"}</span>`}</div>${on.length ? "" : `<p class="note">Add at least one key in Settings, AI connectors (Gemini, Groq and OpenRouter have free tiers). With more AIs the panel is stronger.</p>`}</div>
       <input class="inp" id="trQ" maxlength="200" placeholder="Optional: ask something (for example: will CPI push this up?)" value="${esc(question)}" style="width:100%;margin-bottom:8px"><div class="actions"><button class="btn primary" id="trRun" type="button"${busy ? " disabled" : ""}>${busy ? "Thinking…" : "Ask Trinity"}</button></div>`;
     if (busy) h += `<p class="note" role="status">${esc(step)}</p>`;
     if (err) h += `<p class="status err">${esc(err)}</p>`;
@@ -1383,3 +1112,87 @@
 
 /* views opened straight from the address (for example #trinity) before this file had loaded */
 (function () { [["v-trinity", "c3TrinityShow"], ["v-explore", "c3ExploreShow"]].forEach(([id, fn]) => { const v = document.getElementById(id); if (v && v.classList.contains("on") && window[fn]) window[fn](); }); })();
+
+/* ---------- Chart Analyse: the five analysts + ICT concepts drawn on the chart ---------- */
+(function () {
+  "use strict";
+  const el = id => document.getElementById(id), esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const fmt = p => p == null ? "-" : p >= 1000 ? (+p).toFixed(1) : p >= 100 ? (+p).toFixed(2) : p >= 1 ? (+p).toFixed(4) : (+p).toFixed(5);
+  function ict(cs, atrFn) {
+    const n = cs.length, out = { draws: [], notes: [], bias: "range", fvg: [], ob: [] }; if (n < 40) return out;
+    const A = Math.max(atrFn(cs, n - 1) || 0, 1e-9), last = cs[n - 1], px = last[4], T1 = last[0], step = (cs[n - 1][0] - cs[n - 21][0]) / 20 || 60;
+    const sh = [], sl = [], K = 3;
+    for (let i = K; i < n - K; i++) { let hi = true, lo = true; for (let j = 1; j <= K; j++) { if (cs[i][2] <= cs[i - j][2] || cs[i][2] <= cs[i + j][2]) hi = false; if (cs[i][3] >= cs[i - j][3] || cs[i][3] >= cs[i + j][3]) lo = false; } if (hi) sh.push({ i, p: cs[i][2], t: cs[i][0] }); if (lo) sl.push({ i, p: cs[i][3], t: cs[i][0] }); }
+    const D = out.draws, push = d => D.push(d);
+    // trend from the last two swings
+    if (sh.length >= 2 && sl.length >= 2) {
+      const h1 = sh[sh.length - 1], h0 = sh[sh.length - 2], l1 = sl[sl.length - 1], l0 = sl[sl.length - 2];
+      if (h1.p > h0.p && l1.p > l0.p) { out.bias = "bull"; push({ type: "ray", pts: [{ t: l0.t, p: l0.p }, { t: l1.t, p: l1.p }], color: "#26a69a", label: "Uptrend (HH, HL)" }); out.notes.push("Trend is up: higher highs and higher lows."); }
+      else if (h1.p < h0.p && l1.p < l0.p) { out.bias = "bear"; push({ type: "ray", pts: [{ t: h0.t, p: h0.p }, { t: h1.t, p: h1.p }], color: "#ef5350", label: "Downtrend (LH, LL)" }); out.notes.push("Trend is down: lower highs and lower lows."); }
+      else out.notes.push("No clean trend: the last swings are mixed, so price is ranging.");
+    }
+    // liquidity: equal highs/lows and nearest swing pools
+    const tol = A * 0.15, pools = [];
+    for (let a = sh.length - 1; a >= 1; a--) for (let b = a - 1; b >= 0 && b >= a - 6; b--) if (Math.abs(sh[a].p - sh[b].p) < tol && sh[a].p > px) { pools.push({ p: Math.max(sh[a].p, sh[b].p), l: "BSL equal highs", up: 1 }); break; }
+    for (let a = sl.length - 1; a >= 1; a--) for (let b = a - 1; b >= 0 && b >= a - 6; b--) if (Math.abs(sl[a].p - sl[b].p) < tol && sl[a].p < px) { pools.push({ p: Math.min(sl[a].p, sl[b].p), l: "SSL equal lows", up: 0 }); break; }
+    const ah = sh.filter(s => s.p > px).sort((a, b) => a.p - b.p)[0], bl = sl.filter(s => s.p < px).sort((a, b) => b.p - a.p)[0];
+    if (ah) pools.push({ p: ah.p, l: "BSL swing high", up: 1 }); if (bl) pools.push({ p: bl.p, l: "SSL swing low", up: 0 });
+    const seen = []; pools.sort((a, b) => Math.abs(a.p - px) - Math.abs(b.p - px)).forEach(q => { if (seen.length < 4 && !seen.some(s => Math.abs(s.p - q.p) < tol)) { seen.push(q); push({ type: "hline", pts: [{ t: T1, p: q.p }], color: q.up ? "#ff8a4c" : "#4cb7ff", label: q.l, ls: 1 }); } });
+    out.pools = seen;
+    if (seen.length) out.notes.push("Liquidity: " + seen.map(q => q.l + " " + fmt(q.p)).join(", ") + ". Price tends to be pulled toward these pools.");
+    // fair value gaps (unfilled)
+    const gaps = [];
+    for (let i = 2; i < n; i++) {
+      const up = cs[i][3] - cs[i - 2][2], dn = cs[i - 2][3] - cs[i][2];
+      if (up > A * 0.25) { let f = false; for (let k = i + 1; k < n; k++) if (cs[k][3] <= cs[i - 2][2]) { f = true; break; } if (!f) gaps.push({ i, lo: cs[i - 2][2], hi: cs[i][3], up: 1, t: cs[i - 2][0] }); }
+      else if (dn > A * 0.25) { let f = false; for (let k = i + 1; k < n; k++) if (cs[k][2] >= cs[i - 2][3]) { f = true; break; } if (!f) gaps.push({ i, lo: cs[i][2], hi: cs[i - 2][3], up: 0, t: cs[i - 2][0] }); }
+    }
+    gaps.slice(-3).forEach(g => { out.fvg.push(g); push({ type: "rect", pts: [{ t: g.t, p: g.hi }, { t: T1 + step * 10, p: g.lo }], color: g.up ? "#26a69a" : "#ef5350", label: g.up ? "Bull FVG" : "Bear FVG", fa: 0.14 }); });
+    if (gaps.length) out.notes.push("Fair value gaps still open: " + gaps.slice(-3).map(g => (g.up ? "bullish " : "bearish ") + fmt(g.lo) + "–" + fmt(g.hi)).join("; ") + ".");
+    // order blocks: last opposite candle before a strong displacement that is not yet broken
+    const obs = [];
+    for (let i = 3; i < n - 1; i++) {
+      const body = cs[i][4] - cs[i][1];
+      if (body > A * 1.1) { for (let j = i - 1; j >= Math.max(0, i - 4); j--) if (cs[j][4] < cs[j][1]) { let br = false; for (let k = i + 1; k < n; k++) if (cs[k][4] < cs[j][3]) { br = true; break; } if (!br) obs.push({ lo: cs[j][3], hi: cs[j][2], up: 1, t: cs[j][0] }); break; } }
+      else if (-body > A * 1.1) { for (let j = i - 1; j >= Math.max(0, i - 4); j--) if (cs[j][4] > cs[j][1]) { let br = false; for (let k = i + 1; k < n; k++) if (cs[k][4] > cs[j][2]) { br = true; break; } if (!br) obs.push({ lo: cs[j][3], hi: cs[j][2], up: 0, t: cs[j][0] }); break; } }
+    }
+    obs.sort((a, b) => Math.abs((a.lo + a.hi) / 2 - px) - Math.abs((b.lo + b.hi) / 2 - px)).slice(0, 2).forEach(o => { out.ob.push(o); push({ type: "rect", pts: [{ t: o.t, p: o.hi }, { t: T1 + step * 10, p: o.lo }], color: o.up ? "#4cb7ff" : "#e86bd0", label: o.up ? "Bull order block" : "Bear order block", fa: 0.2 }); });
+    if (out.ob.length) out.notes.push("Order blocks: " + out.ob.map(o => (o.up ? "bullish " : "bearish ") + fmt(o.lo) + "–" + fmt(o.hi)).join("; ") + ".");
+    // premium / discount from the last dealing range
+    const rh = sh.length ? sh[sh.length - 1] : null, rl = sl.length ? sl[sl.length - 1] : null;
+    if (rh && rl) { const lo = Math.min(rh.p, rl.p), hi = Math.max(rh.p, rl.p), eq = (lo + hi) / 2; push({ type: "hline", pts: [{ t: T1, p: eq }], color: "#9aa4ad", label: "EQ 50%", ls: 2 }); out.eq = eq; out.notes.push(`Price is in ${px > eq ? "premium (upper half)" : "discount (lower half)"} of the current range ${fmt(lo)}–${fmt(hi)}.`); }
+    return out;
+  }
+  function levels(Z, R, px, A) {
+    if (R.plan && R.verdict !== "WAIT") { const p = R.plan; return { src: "analysts", side: R.verdict, entry: p.entry, sl: p.sl, tp1: p.tp1, tp2: p.tp2 }; }
+    const side = Z.bias === "bull" ? "BUY" : Z.bias === "bear" ? "SELL" : null; if (!side) return null;
+    const zone = Z.ob.concat(Z.fvg).filter(z => (side === "BUY") === !!z.up).sort((a, b) => Math.abs((a.lo + a.hi) / 2 - px) - Math.abs((b.lo + b.hi) / 2 - px))[0];
+    const entry = zone ? (zone.lo + zone.hi) / 2 : px, sl = side === "BUY" ? (zone ? zone.lo : px) - 0.3 * A : (zone ? zone.hi : px) + 0.3 * A, risk = Math.abs(entry - sl);
+    const pool = (Z.pools || []).filter(q => side === "BUY" ? q.p > entry : q.p < entry).sort((a, b) => Math.abs(a.p - entry) - Math.abs(b.p - entry))[0];
+    const tp1 = pool ? pool.p : entry + (side === "BUY" ? 1 : -1) * 1.5 * risk, tp2 = entry + (side === "BUY" ? 1 : -1) * Math.max(3 * risk, Math.abs(tp1 - entry) * 1.5);
+    return { src: "ict", side, entry, sl, tp1, tp2 };
+  }
+  let busy = false;
+  async function go() {
+    if (busy) return; const c = window.c3, out = el("aiOut"); if (!c || !c.state.cs || c.state.cs.length < 40) { out.innerHTML = `<p class="status err">Load a chart first.</p>`; return; }
+    busy = true; el("aiGo").disabled = true; out.innerHTML = `<p class="note">The five analysts are reading ${esc(c.state.name || c.sym())}… this takes a few seconds.</p>`;
+    const q = el("aiQ").value.toLowerCase(), wantLv = el("aiLv").checked || /\b(tp|sl|tps|target|targets|stop|entry|take profit)\b/.test(q), wantIct = el("aiIct").checked;
+    try {
+      const R = await window.sigRun(c.sym(), c.state.name || c.sym()), cs = c.state.cs, Z = ict(cs, c.atrAt), px = cs[cs.length - 1][4], A = Math.max(c.atrAt(cs, cs.length - 1) || 0, 1e-9);
+      let list = []; if (wantIct) list = list.concat(Z.draws);
+      if (R.pdh != null) list.push({ type: "hline", pts: [{ t: cs[cs.length - 1][0], p: R.pdh }], color: "#9aa4ad", label: "PDH", ls: 2 }, { type: "hline", pts: [{ t: cs[cs.length - 1][0], p: R.pdl }], color: "#9aa4ad", label: "PDL", ls: 2 });
+      const L = wantLv ? levels(Z, R, px, A) : null;
+      if (L) { const T = cs[cs.length - 1][0], col = L.side === "BUY" ? "#26a69a" : "#ef5350", add = (p, l, cc, ls) => list.push({ type: "hline", pts: [{ t: T, p }], color: cc, label: l, ls }); add(L.entry, "Entry", "#4cb7ff", 1); add(L.sl, "SL", "#ef5350", 0); add(L.tp1, "TP1", col, 0); add(L.tp2, "TP2", col, 0); }
+      c.addDrawings(list); if (c.state.sel) c.state.sel = null;
+      const v = R.verdict, cl = v === "BUY" ? "buy" : v === "SELL" ? "sell" : "wait";
+      out.innerHTML = `<div class="aiRow"><b>Analysts</b><span class="${cl}" style="font-weight:700">${v}</span> · conviction ${R.conv}%${R.agree ? ` · ${R.agree} of 4 agree` : ""}</div>` +
+        R.council.map(m => `<div class="aiRow"><b>${esc(m.name)}</b>${esc(m.text)}</div>`).join("") +
+        `<div class="aiRow"><b>Risk</b>${esc(R.riskText)}${R.blocked ? " Stand aside: " + esc(R.blocked) + "." : ""}</div>` +
+        (wantIct ? Z.notes.map(n => `<div class="aiRow"><b>ICT</b>${esc(n)}</div>`).join("") : "") +
+        (L ? `<div class="aiRow"><b>${L.side} idea</b>entry ${fmt(L.entry)}, stop ${fmt(L.sl)}, TP1 ${fmt(L.tp1)}, TP2 ${fmt(L.tp2)}. ${L.src === "ict" ? "The analysts say WAIT, so this is only an ICT idea from the trend and nearest zone, not a signal." : "From the analysts' plan."}</div>` : wantLv ? `<div class="aiRow"><b>Levels</b>No clear trend and the analysts say WAIT, so no entry is drawn.</div>` : `<div class="aiRow note">Ask for entry, stop and targets (tick the box or type it) to draw them.</div>`) +
+        `<p class="note" style="margin-top:8px">Drawn on the chart. These are not guaranteed outcomes. Use Style to edit any line.</p>`;
+    } catch (e) { out.innerHTML = `<p class="status err">${esc(e && e.message || e)}</p>`; }
+    busy = false; el("aiGo").disabled = false;
+  }
+  const b = el("c3AiBtn"); if (b) { b.onclick = () => { el("c3AiSheet").hidden = false; }; el("aiX").onclick = () => { el("c3AiSheet").hidden = true; }; el("aiGo").onclick = go; el("c3AiSheet").addEventListener("click", e => { if (e.target.id === "c3AiSheet") e.target.hidden = true; }); }
+})();
