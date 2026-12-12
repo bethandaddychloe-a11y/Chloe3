@@ -18,7 +18,7 @@
     fav: lsGet("c3.fav", [{ sym: "GC=F", name: "Gold futures" }, { sym: "BTC-USD", name: "Bitcoin" }, { sym: "^NDX", name: "Nasdaq 100" }]),
     tool: "cursor", magnet: lsGet("c3.magnet", true), draws: [], sel: null, ephemeral: [],
     replay: { on: false, i: 0, playing: false, speed: 1000, timer: null, trade: null, done: [], slAtr: 1, tpAtr: 2 },
-    chart: null, candle: null, series: [], shown: [], timer: null, ready: false, loading: false, dirty: true, sig: "", ai: [],
+    ct: lsGet("c3.ct", "candles"), log: lsGet("c3.log", false), hide: false, chart: null, candle: null, series: [], shown: [], timer: null, ready: false, loading: false, dirty: true, sig: "", ai: [],
   };
   let ctx = null, cv = null, wrap = null;
   const api = (p, o) => window.api ? window.api(p, o) : fetch(p, o).then(r => r.json());
@@ -26,6 +26,7 @@
   /* ---------- data ---------- */
   const key = () => S.sym + "|" + S.tf;
   function visibleCs() { return S.replay.on ? S.cs.slice(0, S.replay.i + 1) : S.cs; }
+  function mainData(cs) { const ct = S.ct; if (ct === "line" || ct === "area") return cs.map(c => ({ time: c[0] + OFF, value: c[4] })); return toBars(ct === "ha" ? heikin(cs) : cs); }
   function toBars(cs) { return cs.map(c => ({ time: c[0] + OFF, open: c[1], high: c[2], low: c[3], close: c[4] })); }
   function precisionOf(p) { return p < 2 ? 5 : p < 100 ? 3 : 2; }
 
@@ -62,6 +63,24 @@
   }
   function atrAt(cs, i, n) { n = n || 14; let s = 0, c = 0; for (let j = Math.max(1, i - n + 1); j <= i; j++) { const a = cs[j], p = cs[j - 1]; s += Math.max(a[2] - a[3], Math.abs(a[2] - p[4]), Math.abs(a[3] - p[4])); c++; } return c ? s / c : 0; }
 
+  const T = (c) => c[0] + OFF;
+  const wmaV = (a, n) => a.map((_, i) => { if (i < n - 1) return null; let s2 = 0, w = 0; for (let j = 0; j < n; j++) { s2 += a[i - j] * (n - j); w += n - j; } return s2 / w; });
+  const smaV = (a, n) => { const o = []; let s2 = 0, c = 0; for (let i = 0; i < a.length; i++) { s2 += a[i]; c++; if (i >= n) { s2 -= a[i - n]; c--; } o.push(i >= n - 1 ? s2 / n : null); } return o; };
+  const pack = (cs, v, from) => { const o = []; for (let i = from || 0; i < cs.length; i++) if (v[i] != null && isFinite(v[i])) o.push({ time: T(cs[i]), value: v[i] }); return o; };
+  function trArr(cs) { return cs.map((c, i) => i ? Math.max(c[2] - c[3], Math.abs(c[2] - cs[i - 1][4]), Math.abs(c[3] - cs[i - 1][4])) : c[2] - c[3]); }
+  function wilder(a, n) { const o = []; let p = null; for (let i = 0; i < a.length; i++) { if (i < n - 1) o.push(null); else if (i === n - 1) { p = a.slice(0, n).reduce((x, y) => x + y, 0) / n; o.push(p); } else { p = (p * (n - 1) + a[i]) / n; o.push(p); } } return o; }
+  const hh = (cs, i, n) => { let m = -Infinity; for (let j = Math.max(0, i - n + 1); j <= i; j++) m = Math.max(m, cs[j][2]); return m; };
+  const ll = (cs, i, n) => { let m = Infinity; for (let j = Math.max(0, i - n + 1); j <= i; j++) m = Math.min(m, cs[j][3]); return m; };
+  function stoch(cs) { const k = cs.map((c, i) => { if (i < 13) return null; const a = hh(cs, i, 14), b = ll(cs, i, 14); return a === b ? 50 : (c[4] - b) / (a - b) * 100; }); const ks = smaV(k.map(v => v == null ? 0 : v), 3).map((v, i) => i < 15 ? null : v), d = smaV(ks.map(v => v == null ? 0 : v), 3).map((v, i) => i < 17 ? null : v); return { k: ks, d }; }
+  function cci(cs, n) { const tp = cs.map(c => (c[2] + c[3] + c[4]) / 3), m = smaV(tp, n); return tp.map((v, i) => { if (m[i] == null) return null; let md = 0; for (let j = 0; j < n; j++) md += Math.abs(tp[i - j] - m[i]); md /= n; return md ? (v - m[i]) / (0.015 * md) : 0; }); }
+  function obv(cs) { let o = 0; return cs.map((c, i) => { if (i) o += c[4] > cs[i - 1][4] ? (c[5] || 0) : c[4] < cs[i - 1][4] ? -(c[5] || 0) : 0; return o; }); }
+  function adx(cs, n) { const pdm = [0], mdm = [0]; for (let i = 1; i < cs.length; i++) { const up = cs[i][2] - cs[i - 1][2], dn = cs[i - 1][3] - cs[i][3]; pdm.push(up > dn && up > 0 ? up : 0); mdm.push(dn > up && dn > 0 ? dn : 0); } const tr = wilder(trArr(cs), n), p = wilder(pdm, n), m = wilder(mdm, n); const pdi = tr.map((t, i) => t ? p[i] / t * 100 : null), mdi = tr.map((t, i) => t ? m[i] / t * 100 : null); const dx = pdi.map((v, i) => v == null ? 0 : (v + mdi[i] ? Math.abs(v - mdi[i]) / (v + mdi[i]) * 100 : 0)); const a = wilder(dx.slice(n - 1), n); const out = cs.map(() => null); a.forEach((v, i) => { if (v != null) out[i + n - 1] = v; }); return { adx: out, pdi, mdi }; }
+  const willr = (cs, n) => cs.map((c, i) => { if (i < n - 1) return null; const a = hh(cs, i, n), b = ll(cs, i, n); return a === b ? -50 : (c[4] - a) / (a - b) * 100; });
+  function supertrend(cs) { const n = 10, m = 3, atr = wilder(trArr(cs), n), out = []; let fu = 0, fl = 0, dir = 1; for (let i = 0; i < cs.length; i++) { if (atr[i] == null) continue; const mid = (cs[i][2] + cs[i][3]) / 2, bu = mid + m * atr[i], bl = mid - m * atr[i], pc = i ? cs[i - 1][4] : cs[i][4]; fu = (!out.length || bu < fu || pc > fu) ? bu : fu; fl = (!out.length || bl > fl || pc < fl) ? bl : fl; if (cs[i][4] > fu) dir = 1; else if (cs[i][4] < fl) dir = -1; out.push({ time: T(cs[i]), value: dir === 1 ? fl : fu, color: dir === 1 ? css("--buy") : css("--sell") }); } return out; }
+  function ichimoku(cs) { const mid = (i, n) => (hh(cs, i, n) + ll(cs, i, n)) / 2, te = cs.map((_, i) => i >= 8 ? mid(i, 9) : null), ki = cs.map((_, i) => i >= 25 ? mid(i, 26) : null), sa = cs.map(() => null), sb = cs.map(() => null); for (let i = 0; i + 26 < cs.length; i++) { if (te[i] != null && ki[i] != null) sa[i + 26] = (te[i] + ki[i]) / 2; if (i >= 51) sb[i + 26] = mid(i, 52); } return { te, ki, sa, sb }; }
+  function donchian(cs, n) { const u = [], l = [], m = []; cs.forEach((_, i) => { if (i < n - 1) { u.push(null); l.push(null); m.push(null); return; } const a = hh(cs, i, n), b = ll(cs, i, n); u.push(a); l.push(b); m.push((a + b) / 2); }); return { u, l, m }; }
+  function heikin(cs) { const o = []; cs.forEach((c, i) => { const cl = (c[1] + c[2] + c[3] + c[4]) / 4, op = i ? (o[i - 1][1] + o[i - 1][4]) / 2 : (c[1] + c[4]) / 2; o.push([c[0], op, Math.max(c[2], op, cl), Math.min(c[3], op, cl), cl]); }); return o; }
+
   /* ---------- chart ---------- */
   function destroyChart() { if (S.chart) { try { S.chart.remove(); } catch {} } S.chart = null; S.candle = null; S.series = []; }
   function buildChart() {
@@ -74,7 +93,7 @@
       layout: { background: { type: "solid", color: bg }, textColor: muted, fontFamily: "ui-monospace, Menlo, monospace", fontSize: 11, panes: { separatorColor: line } },
       grid: { vertLines: { color: line + "55" }, horzLines: { color: line + "55" } },
       crosshair: { mode: LW.CrosshairMode.Normal },
-      rightPriceScale: { borderColor: line, scaleMargins: { top: 0.08, bottom: S.ind.vol ? 0.2 : 0.08 } },
+      rightPriceScale: { mode: S.log ? 1 : 0, borderColor: line, scaleMargins: { top: 0.08, bottom: S.ind.vol ? 0.2 : 0.08 } },
       timeScale: { borderColor: line, timeVisible: true, secondsVisible: false, rightOffset: 8, barSpacing: 8, minBarSpacing: 0.5 },
       handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true },
       handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: true },
@@ -82,7 +101,12 @@
     });
     S.chart = chart;
     const last = S.cs.length ? S.cs[S.cs.length - 1][4] : 1;
-    S.candle = chart.addSeries(LW.CandlestickSeries, { upColor: css("--buy"), downColor: css("--sell"), borderUpColor: css("--buy"), borderDownColor: css("--sell"), wickUpColor: css("--buy"), wickDownColor: css("--sell"), priceFormat: { type: "price", precision: precisionOf(last), minMove: Math.pow(10, -precisionOf(last)) } });
+    const pf = { type: "price", precision: precisionOf(last), minMove: Math.pow(10, -precisionOf(last)) }, B = css("--buy"), D = css("--sell"), ct = S.ct;
+    if (ct === "line") S.candle = chart.addSeries(LW.LineSeries, { color: css("--accent"), lineWidth: 2, priceFormat: pf });
+    else if (ct === "area") S.candle = chart.addSeries(LW.AreaSeries, { lineColor: css("--accent"), topColor: css("--accent") + "66", bottomColor: css("--accent") + "05", lineWidth: 2, priceFormat: pf });
+    else if (ct === "bars") S.candle = chart.addSeries(LW.BarSeries, { upColor: B, downColor: D, priceFormat: pf });
+    else if (ct === "hollow") S.candle = chart.addSeries(LW.CandlestickSeries, { upColor: "rgba(0,0,0,0)", downColor: D, borderUpColor: B, borderDownColor: D, wickUpColor: B, wickDownColor: D, priceFormat: pf });
+    else S.candle = chart.addSeries(LW.CandlestickSeries, { upColor: B, downColor: D, borderUpColor: B, borderDownColor: D, wickUpColor: B, wickDownColor: D, priceFormat: pf });
     S.panes = 1; fillSeries();
     if (range) try { chart.timeScale().setVisibleLogicalRange(range); } catch {}
     chart.timeScale().subscribeVisibleLogicalRangeChange(() => { S.dirty = true; });
@@ -95,7 +119,7 @@
   }
   function fillSeries() {
     const cs = visibleCs(); if (!S.chart) return;
-    S.candle.setData(toBars(cs));
+    S.candle.setData(mainData(cs));
     // remove old indicator series then rebuild them
     S.series.forEach(s => { try { S.chart.removeSeries(s); } catch {} }); S.series = [];
     const I = S.ind, acc = css("--accent");
@@ -110,6 +134,15 @@
     if (I.ema200) addLine(ema(cs, 200), "#ff8a4c", 2);
     if (I.bb) { const b = bb(cs, 20, 2); addLine(b.up, "#7d8fa5", 1); addLine(b.lo, "#7d8fa5", 1); addLine(b.mid, "#7d8fa5", 1, 0, { lineStyle: LW.LineStyle.Dashed }); }
     if (I.vwap) addLine(vwap(cs), "#ffd166", 2);
+    const cl = cs.map(c => c[4]), lineOf = (v, col, w, pn, ex) => addLine(pack(cs, v), col, w, pn, ex);
+    if (I.ema9) addLine(ema(cs, 9), "#7bd88f", 1);
+    if (I.ema100) addLine(ema(cs, 100), "#e86bd0", 1.5);
+    if (I.sma50) addLine(sma(cs, 50), "#f0a35e", 1);
+    if (I.sma200) addLine(sma(cs, 200), "#e5534b", 2);
+    if (I.wma20) lineOf(wmaV(cl, 20), "#5ec8c8", 1);
+    if (I.dc) { const d = donchian(cs, 20); lineOf(d.u, "#4c8bf5", 1); lineOf(d.l, "#4c8bf5", 1); lineOf(d.m, "#4c8bf5", 1, 0, { lineStyle: LW.LineStyle.Dashed }); }
+    if (I.st) addLine(supertrend(cs), "#4cb7ff", 2, 0, { color: "#4cb7ff" });
+    if (I.ichi) { const k = ichimoku(cs); lineOf(k.te, "#2962ff", 1); lineOf(k.ki, "#b71c1c", 1); lineOf(k.sa, "#43a047", 1); lineOf(k.sb, "#e53935", 1); }
     let pane = 1;
     if (I.rsi) {
       const r = addLine(rsi(cs, 14), "#b388ff", 1.5, pane, { lastValueVisible: true });
@@ -121,6 +154,13 @@
       const h = S.chart.addSeries(LW.HistogramSeries, { lastValueVisible: false, priceLineVisible: false }, pane); h.setData(m.hist); S.series.push(h);
       addLine(m.line, "#4cb7ff", 1.5, pane); addLine(m.sig, "#ff8a4c", 1.5, pane); pane++;
     }
+    if (I.stoch) { const k = stoch(cs); const a = lineOf(k.k, "#4cb7ff", 1.5, pane, { lastValueVisible: true }); lineOf(k.d, "#ff8a4c", 1.5, pane); a.createPriceLine({ price: 80, color: css("--muted"), lineWidth: 1, lineStyle: LW.LineStyle.Dotted, axisLabelVisible: false }); a.createPriceLine({ price: 20, color: css("--muted"), lineWidth: 1, lineStyle: LW.LineStyle.Dotted, axisLabelVisible: false }); pane++; }
+    if (I.atr) { lineOf(wilder(trArr(cs), 14), "#ffd166", 1.5, pane, { lastValueVisible: true }); pane++; }
+    if (I.cci) { const a = lineOf(cci(cs, 20), "#e86bd0", 1.5, pane, { lastValueVisible: true }); a.createPriceLine({ price: 100, color: css("--muted"), lineWidth: 1, lineStyle: LW.LineStyle.Dotted, axisLabelVisible: false }); a.createPriceLine({ price: -100, color: css("--muted"), lineWidth: 1, lineStyle: LW.LineStyle.Dotted, axisLabelVisible: false }); pane++; }
+    if (I.obv && cs.some(c => c[5])) { lineOf(obv(cs), "#5ec8c8", 1.5, pane, { lastValueVisible: true }); pane++; }
+    if (I.adx) { const a = adx(cs, 14); lineOf(a.adx, "#ffffff", 1.5, pane, { lastValueVisible: true }); lineOf(a.pdi, css("--buy"), 1, pane); lineOf(a.mdi, css("--sell"), 1, pane); pane++; }
+    if (I.willr) { lineOf(willr(cs, 14), "#b388ff", 1.5, pane, { lastValueVisible: true }); pane++; }
+    if (I.mom) { lineOf(cl.map((v, i) => i >= 10 ? v - cl[i - 10] : null), "#4cb7ff", 1.5, pane, { lastValueVisible: true }); pane++; }
     try { const ps = S.chart.panes(); ps.forEach((p, i) => p.setStretchFactor(i === 0 ? 3 : 1)); } catch {}
     S.dirty = true;
   }
@@ -161,7 +201,7 @@
   const uid = () => Math.random().toString(36).slice(2, 9);
   function saveDraws() { lsSet("c3.draw." + S.sym, S.draws.filter(d => !d.ai && !d.live)); }
   function loadDraws() { S.draws = lsGet("c3.draw." + S.sym, []); S.sel = null; }
-  const allDraws = () => S.draws.concat(S.ai.filter(d => d.sym === S.sym), S.ephemeral);
+  const allDraws = () => S.hide ? S.ephemeral.slice() : S.draws.concat(S.ai.filter(d => d.sym === S.sym), S.ephemeral);
 
   function geom(d) {                 // screen points for a drawing
     const W = cv.width / (window.devicePixelRatio || 1);
@@ -171,8 +211,11 @@
       const e = pt({ t: d.pts[0].t, p: d.pts[0].p }), xr = xOf(d.pts[0].t + d.w), ys = yOf(d.sl), yt = yOf(d.tp);
       if (!e || xr == null || ys == null || yt == null) return null; return { x1: e.x, x2: xr, ye: e.y, ys, yt };
     }
-    const a = pt(d.pts[0]); if (!a) return null; if (d.type === "text") return { a };
-    const b = pt(d.pts[1]); if (!b) return null; return { a, b };
+    if (d.type === "brush") { const L = d.pts.map(pt); return L.some(q => !q) ? null : { L }; }
+    const a = pt(d.pts[0]); if (!a) return null; if (d.type === "text" || ONE_PT[d.type]) return { a };
+    const b = pt(d.pts[1]); if (!b) return null;
+    if (THREE[d.type]) { const c = pt(d.pts[2] || d.pts[1]); return c ? { a, b, c } : null; }
+    return { a, b };
   }
   function drawAll() {
     if (!cv) return; const dpr = window.devicePixelRatio || 1, W = cv.width / dpr, H = cv.height / dpr;
@@ -185,6 +228,7 @@
     if (S.pending) drawPending(plotW);
   }
   function label(txt, x, y, color, align) { ctx.font = "11px ui-monospace, Menlo, monospace"; ctx.textAlign = align || "left"; ctx.textBaseline = "middle"; const w = ctx.measureText(txt).width + 8; const lx = align === "right" ? x - w : x; ctx.fillStyle = css("--bg") + "cc"; ctx.fillRect(lx, y - 8, w, 16); ctx.fillStyle = color; ctx.fillText(txt, align === "right" ? x - 4 : x + 4, y); }
+  const H0 = () => cv.height / (window.devicePixelRatio || 1);
   function drawOne(d, plotW, sel) {
     const g = geom(d); if (!g) return; const col = d.color || COLORS[d.type] || "#4cb7ff"; ctx.lineWidth = sel ? 2.5 : 1.6; ctx.strokeStyle = col; ctx.fillStyle = col; ctx.setLineDash(d.dash ? [6, 4] : []);
     if (d.type === "trend" || d.type === "ray") {
@@ -205,6 +249,23 @@
         prevY = y; ctx.beginPath(); ctx.moveTo(xs, y); ctx.lineTo(xe, y); ctx.lineWidth = 1; ctx.stroke(); label(`${l} (${p.toFixed(precisionOf(p))})`, xs, y - 8, col);
       });
       ctx.lineWidth = 1; ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.moveTo(g.a.x, g.a.y); ctx.lineTo(g.b.x, g.b.y); ctx.stroke();
+    } else if (d.type === "extended" || d.type === "arrow" || d.type === "measure") {
+      const { a, b } = g; let a2 = a, b2 = b;
+      if (d.type === "extended") { const dx = b.x - a.x, dy = b.y - a.y, L = Math.hypot(dx, dy) || 1, k = (plotW + 2000) / L; a2 = { x: a.x - dx * k, y: a.y - dy * k }; b2 = { x: b.x + dx * k, y: b.y + dy * k }; }
+      if (d.type === "measure") { const up = d.pts[1].p >= d.pts[0].p, mc = up ? css("--buy") : css("--sell"); ctx.fillStyle = mc; ctx.strokeStyle = mc; ctx.globalAlpha = 0.14; ctx.fillRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y)); ctx.globalAlpha = 1; }
+      ctx.beginPath(); ctx.moveTo(a2.x, a2.y); ctx.lineTo(b2.x, b2.y); ctx.stroke();
+      if (d.type === "arrow" || d.type === "measure") { const an = Math.atan2(b.y - a.y, b.x - a.x); ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(b.x - 12 * Math.cos(an - 0.45), b.y - 12 * Math.sin(an - 0.45)); ctx.lineTo(b.x - 12 * Math.cos(an + 0.45), b.y - 12 * Math.sin(an + 0.45)); ctx.closePath(); ctx.fill(); }
+      if (d.type === "measure") { const dp = d.pts[1].p - d.pts[0].p, pc = dp / d.pts[0].p * 100, bars = Math.round((d.pts[1].t - d.pts[0].t) / (TFSEC[S.tf] || 60)), sec = Math.abs(d.pts[1].t - d.pts[0].t), dur = sec >= 86400 ? (sec / 86400).toFixed(1) + " d" : sec >= 3600 ? (sec / 3600).toFixed(1) + " h" : Math.round(sec / 60) + " min"; label(`${dp >= 0 ? "+" : ""}${dp.toFixed(precisionOf(d.pts[0].p))} (${pc >= 0 ? "+" : ""}${pc.toFixed(2)}%)  ${bars} bars, ${dur}`, (a.x + b.x) / 2, Math.min(a.y, b.y) - 10, css("--fg"), "center"); }
+    } else if (d.type === "vline") { ctx.beginPath(); ctx.moveTo(g.a.x, 0); ctx.lineTo(g.a.x, H0()); ctx.stroke();
+    } else if (d.type === "hray") { ctx.beginPath(); ctx.moveTo(g.a.x, g.a.y); ctx.lineTo(plotW, g.a.y); ctx.stroke(); label(d.pts[0].p.toFixed(precisionOf(d.pts[0].p)), plotW, g.a.y - 9, col, "right");
+    } else if (d.type === "cross") { ctx.beginPath(); ctx.moveTo(g.a.x, 0); ctx.lineTo(g.a.x, H0()); ctx.moveTo(0, g.a.y); ctx.lineTo(plotW, g.a.y); ctx.stroke();
+    } else if (d.type === "arrowUp" || d.type === "arrowDn") { const up = d.type === "arrowUp", x = g.a.x, y = g.a.y, s0 = up ? 1 : -1; ctx.fillStyle = up ? css("--buy") : css("--sell"); ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - 11, y + 18 * s0); ctx.lineTo(x - 4, y + 18 * s0); ctx.lineTo(x - 4, y + 34 * s0); ctx.lineTo(x + 4, y + 34 * s0); ctx.lineTo(x + 4, y + 18 * s0); ctx.lineTo(x + 11, y + 18 * s0); ctx.closePath(); ctx.fill();
+    } else if (d.type === "brush") { ctx.lineJoin = "round"; ctx.lineCap = "round"; ctx.beginPath(); g.L.forEach((q, i) => i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y)); ctx.stroke();
+    } else if (d.type === "ellipse") { const cx = (g.a.x + g.b.x) / 2, cy = (g.a.y + g.b.y) / 2, rx = Math.abs(g.a.x - g.b.x) / 2, ry = Math.abs(g.a.y - g.b.y) / 2; ctx.beginPath(); ctx.ellipse(cx, cy, Math.max(rx, 1), Math.max(ry, 1), 0, 0, 7); ctx.globalAlpha = 0.14; ctx.fill(); ctx.globalAlpha = 1; ctx.stroke();
+    } else if (d.type === "triangle") { ctx.beginPath(); ctx.moveTo(g.a.x, g.a.y); ctx.lineTo(g.b.x, g.b.y); ctx.lineTo(g.c.x, g.c.y); ctx.closePath(); ctx.globalAlpha = 0.14; ctx.fill(); ctx.globalAlpha = 1; ctx.stroke();
+    } else if (d.type === "channel") { const { a, b, c } = g, dx = b.x - a.x, yAt = Math.abs(dx) < 0.01 ? a.y : a.y + (b.y - a.y) * (c.x - a.x) / dx, off = c.y - yAt; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); ctx.beginPath(); ctx.moveTo(a.x, a.y + off); ctx.lineTo(b.x, b.y + off); ctx.stroke(); ctx.globalAlpha = 0.1; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.lineTo(b.x, b.y + off); ctx.lineTo(a.x, a.y + off); ctx.closePath(); ctx.fill(); ctx.globalAlpha = 1; ctx.setLineDash([5, 4]); ctx.beginPath(); ctx.moveTo(a.x, a.y + off / 2); ctx.lineTo(b.x, b.y + off / 2); ctx.stroke();
+    } else if (d.type === "prange") { const x1 = Math.min(g.a.x, g.b.x), w = Math.abs(g.a.x - g.b.x), up = d.pts[1].p >= d.pts[0].p, mc = up ? css("--buy") : css("--sell"); ctx.fillStyle = mc; ctx.strokeStyle = mc; ctx.globalAlpha = 0.16; ctx.fillRect(x1, Math.min(g.a.y, g.b.y), w, Math.abs(g.a.y - g.b.y)); ctx.globalAlpha = 1; ctx.strokeRect(x1, Math.min(g.a.y, g.b.y), w, Math.abs(g.a.y - g.b.y)); const dp = d.pts[1].p - d.pts[0].p; label(`${dp >= 0 ? "+" : ""}${dp.toFixed(precisionOf(d.pts[0].p))} (${(dp / d.pts[0].p * 100).toFixed(2)}%)`, x1 + w / 2, (g.a.y + g.b.y) / 2, css("--fg"), "center");
+    } else if (d.type === "drange") { const x1 = Math.min(g.a.x, g.b.x), x2 = Math.max(g.a.x, g.b.x), bars = Math.round(Math.abs(d.pts[1].t - d.pts[0].t) / (TFSEC[S.tf] || 60)), sec = Math.abs(d.pts[1].t - d.pts[0].t), dur = sec >= 86400 ? (sec / 86400).toFixed(1) + " d" : sec >= 3600 ? (sec / 3600).toFixed(1) + " h" : Math.round(sec / 60) + " min"; ctx.globalAlpha = 0.12; ctx.fillRect(x1, 0, x2 - x1, H0()); ctx.globalAlpha = 1; ctx.beginPath(); ctx.moveTo(x1, 0); ctx.lineTo(x1, H0()); ctx.moveTo(x2, 0); ctx.lineTo(x2, H0()); ctx.stroke(); label(`${bars} bars, ${dur}`, (x1 + x2) / 2, 40, css("--fg"), "center");
     } else if (d.type === "text") {
       label(d.text || "Text", g.a.x, g.a.y, col);
     } else if (d.type === "long" || d.type === "short") {
@@ -222,7 +283,10 @@
   }
   function handles(d) {
     const g = geom(d); if (!g) return [];
-    if (d.type === "trend" || d.type === "ray" || d.type === "rect" || d.type === "fib") return [{ k: "a", x: g.a.x, y: g.a.y }, { k: "b", x: g.b.x, y: g.b.y }];
+    if (d.type === "brush") return [];
+    if (THREE[d.type]) return [{ k: "a", x: g.a.x, y: g.a.y }, { k: "b", x: g.b.x, y: g.b.y }, { k: "c", x: g.c.x, y: g.c.y }];
+    if (ONE_PT[d.type]) return [{ k: "a", x: g.a.x, y: g.a.y }];
+    if (d.type === "trend" || d.type === "ray" || d.type === "rect" || d.type === "fib" || LINEY[d.type] || BOXY[d.type]) return [{ k: "a", x: g.a.x, y: g.a.y }, { k: "b", x: g.b.x, y: g.b.y }];
     if (d.type === "hline") return [{ k: "m", x: 24, y: g.y }];
     if (d.type === "text") return [{ k: "a", x: g.a.x, y: g.a.y }];
     if (d.type === "long" || d.type === "short") { const mx = (g.x1 + g.x2) / 2; return [{ k: "e", x: g.x1, y: g.ye }, { k: "sl", x: mx, y: g.ys }, { k: "tp", x: mx, y: g.yt }, { k: "w", x: g.x2, y: g.ye }]; }
@@ -232,7 +296,17 @@
   function hit(d, x, y) {
     const g = geom(d); if (!g) return false; const W = cv.width / (window.devicePixelRatio || 1);
     if (d.type === "hline") return Math.abs(y - g.y) < 14;
-    if (d.type === "trend") return segDist(x, y, g.a, g.b) < 14;
+    if (d.type === "trend" || d.type === "arrow" || d.type === "measure") return segDist(x, y, g.a, g.b) < 14 || (d.type === "measure" && x >= Math.min(g.a.x, g.b.x) && x <= Math.max(g.a.x, g.b.x) && y >= Math.min(g.a.y, g.b.y) && y <= Math.max(g.a.y, g.b.y));
+    if (d.type === "extended") { const dx = g.b.x - g.a.x, dy = g.b.y - g.a.y, L = Math.hypot(dx, dy) || 1, k = 4000 / L; return segDist(x, y, { x: g.a.x - dx * k, y: g.a.y - dy * k }, { x: g.b.x + dx * k, y: g.b.y + dy * k }) < 14; }
+    if (d.type === "vline") return Math.abs(x - g.a.x) < 14;
+    if (d.type === "hray") return Math.abs(y - g.a.y) < 14 && x >= g.a.x - 8;
+    if (d.type === "cross") return Math.abs(x - g.a.x) < 14 || Math.abs(y - g.a.y) < 14;
+    if (d.type === "arrowUp" || d.type === "arrowDn") return Math.abs(x - g.a.x) < 20 && Math.abs(y - g.a.y - (d.type === "arrowUp" ? 17 : -17)) < 24;
+    if (d.type === "brush") { for (let i = 1; i < g.L.length; i++) if (segDist(x, y, g.L[i - 1], g.L[i]) < 14) return true; return false; }
+    if (d.type === "triangle") return segDist(x, y, g.a, g.b) < 14 || segDist(x, y, g.b, g.c) < 14 || segDist(x, y, g.c, g.a) < 14;
+    if (d.type === "channel") { const dx = g.b.x - g.a.x, yAt = Math.abs(dx) < 0.01 ? g.a.y : g.a.y + (g.b.y - g.a.y) * (g.c.x - g.a.x) / dx, off = g.c.y - yAt; return segDist(x, y, g.a, g.b) < 14 || segDist(x, y, { x: g.a.x, y: g.a.y + off }, { x: g.b.x, y: g.b.y + off }) < 14; }
+    if (d.type === "drange") return x >= Math.min(g.a.x, g.b.x) - 8 && x <= Math.max(g.a.x, g.b.x) + 8;
+    if (d.type === "ellipse" || d.type === "prange") { const x1 = Math.min(g.a.x, g.b.x), x2 = Math.max(g.a.x, g.b.x), y1 = Math.min(g.a.y, g.b.y), y2 = Math.max(g.a.y, g.b.y); return x >= x1 - 8 && x <= x2 + 8 && y >= y1 - 8 && y <= y2 + 8; }
     if (d.type === "ray") { const dx = g.b.x - g.a.x, dy = g.b.y - g.a.y; if (Math.abs(dx) < 0.01) return segDist(x, y, g.a, g.b) < 14; const k = (W + 50 - g.a.x) / dx; return segDist(x, y, g.a, { x: g.a.x + dx * k, y: g.a.y + dy * k }) < 14; }
     if (d.type === "rect") { const x1 = Math.min(g.a.x, g.b.x), x2 = Math.max(g.a.x, g.b.x), y1 = Math.min(g.a.y, g.b.y), y2 = Math.max(g.a.y, g.b.y); return x >= x1 - 8 && x <= x2 + 8 && y >= y1 - 8 && y <= y2 + 8; }
     if (d.type === "fib") { const x1 = Math.min(g.a.x, g.b.x); return x >= x1 - 8 && FIB.some(l => { const yy = yOf(d.pts[1].p - (d.pts[1].p - d.pts[0].p) * l); return yy != null && Math.abs(y - yy) < 12; }); }
@@ -272,6 +346,7 @@
       else d.pts = o.pts.map(q => tp(q, dx, dy));
     } else if (drag.k === "a") { const s = snap(pos); if (s) d.pts[0] = s; }
     else if (drag.k === "b") { const s = snap(pos); if (s) d.pts[1] = s; }
+    else if (drag.k === "c") { const s = snap(pos); if (s) d.pts[2] = s; }
     else if (drag.k === "m") { const p = pOf(pos.y); if (p != null) d.pts[0].p = p; }
     else if (drag.k === "e") { const t = tOf(pos.x); if (t != null) { const tail = o.pts[0].t + o.w; d.pts[0].t = t; d.w = Math.max(TFSEC[S.tf] * 2, tail - t); } }
     else if (drag.k === "sl") { const p = pOf(pos.y); if (p != null) d.sl = p; }
@@ -284,17 +359,22 @@
     if (drag) { drag = null; saveDraws(); S.dirty = true; }
   }
   /* creating */
-  const ONE_TAP = { hline: 1, text: 1, long: 1, short: 1 };
+  const ONE_TAP = { hline: 1, text: 1, long: 1, short: 1, vline: 1, hray: 1, cross: 1, arrowUp: 1, arrowDn: 1 };
   function startDraw(pos) {
     const s = snap(pos); if (!s) return;
-    if (S.pending && S.pending.second) { S.pending.pts[1] = s; commit(S.pending); return; }
+    if (S.pending && S.pending.third) { S.pending.pts[2] = s; commit(S.pending); return; }
+    if (S.pending && S.pending.second) { S.pending.pts[1] = s; if (THREE[S.pending.type]) { S.pending.third = true; S.pending.pts[2] = s; S.dirty = true; el("c3Hint").textContent = "Tap the third point"; return; } commit(S.pending); return; }
     if (ONE_TAP[S.tool]) { commit(newDrawing(S.tool, [s], s)); return; }
-    S.pending = { type: S.tool, pts: [s, s], down: pos, moved: false, id: uid() }; S.dirty = true;
+    if (S.tool === "brush") { S.pending = { type: "brush", pts: [s], down: pos, moved: false, id: uid() }; S.dirty = true; return; }
+    S.pending = { type: S.tool, pts: THREE[S.tool] ? [s, s, s] : [s, s], down: pos, moved: false, id: uid() }; S.dirty = true;
   }
-  function moveDraw(pos) { const s = snap(pos); if (!s || !S.pending) return; if (Math.hypot(pos.x - S.pending.down.x, pos.y - S.pending.down.y) > 8) S.pending.moved = true; S.pending.pts[1] = s; S.dirty = true; }
+  function moveDraw(pos) { const s = snap(pos); if (!s || !S.pending) return; if (S.pending.third) { S.pending.pts[2] = s; S.dirty = true; return; } if (S.pending.type === "brush") { const L = S.pending.pts, q = L[L.length - 1], a = xOf(q.t), b = yOf(q.p); if (a == null || Math.hypot(pos.x - a, pos.y - b) > 4) L.push(s); S.pending.moved = true; S.dirty = true; return; } if (Math.hypot(pos.x - S.pending.down.x, pos.y - S.pending.down.y) > 8) S.pending.moved = true; S.pending.pts[1] = s; S.dirty = true; }
   function endDraw(pos) {
     const p = S.pending; if (!p) return; const s = snap(pos);
-    if (p.moved && s) { p.pts[1] = s; commit(p); }
+    if (p.type === "brush") { if (p.pts.length > 2) commit(p); else S.pending = null; S.dirty = true; return; }
+    if (p.third) return;
+    if (p.moved && s && THREE[p.type]) { p.pts[1] = s; p.pts[2] = s; p.third = true; S.dirty = true; el("c3Hint").textContent = "Tap the third point"; }
+    else if (p.moved && s) { p.pts[1] = s; commit(p); }
     else if (!p.second) { p.second = true; S.dirty = true; el("c3Hint").textContent = "Tap where the line ends"; }
   }
   function newDrawing(type, pts, s) {
@@ -308,7 +388,7 @@
   }
   function commit(d) {
     if (!d) { S.pending = null; return; }
-    if (!d.id) d.id = uid(); delete d.second; delete d.moved; delete d.down;
+    if (!d.id) d.id = uid(); delete d.second; delete d.moved; delete d.down; delete d.third;
     S.draws.push(d); S.pending = null; S.sel = d; setTool("cursor"); saveDraws(); syncPointer(); updateSelUi(); S.dirty = true; el("c3Hint").textContent = "";
   }
   function drawPending(plotW) { const p = S.pending; if (!p || ONE_TAP[p.type]) return; const d = { type: p.type, pts: p.pts, color: COLORS[p.type] }; ctx.save(); ctx.beginPath(); ctx.rect(0, 0, plotW, cv.height); ctx.clip(); drawOne(d, plotW, false); ctx.restore(); }
@@ -319,7 +399,7 @@
   function syncPointer() { if (cv) cv.style.pointerEvents = (S.tool !== "cursor" || S.sel) ? "auto" : "none"; }
   function setTool(t) {
     S.tool = t; S.pending = null; if (t !== "cursor") S.sel = null; syncPointer();
-    const hints = { trend: "Press and drag, or tap two points", ray: "Press and drag, or tap two points", rect: "Press and drag, or tap two corners", fib: "Press and drag from the swing start to its end", hline: "Tap the price level", text: "Tap where the text goes", long: "Tap the entry price", short: "Tap the entry price" };
+    const hints = { extended: "Press and drag, or tap two points", arrow: "Press and drag, or tap two points", measure: "Drag from the start to the end of the move", prange: "Drag across the price range", drange: "Drag across the dates", ellipse: "Drag to size the ellipse", triangle: "Drag for two points, then tap the third", channel: "Drag the first line, then tap where the parallel line goes", brush: "Press and draw freely", vline: "Tap the time", hray: "Tap the price level", cross: "Tap the spot", arrowUp: "Tap the spot", arrowDn: "Tap the spot", trend: "Press and drag, or tap two points", ray: "Press and drag, or tap two points", rect: "Press and drag, or tap two corners", fib: "Press and drag from the swing start to its end", hline: "Tap the price level", text: "Tap where the text goes", long: "Tap the entry price", short: "Tap the entry price" };
     el("c3Hint").textContent = hints[t] || ""; updateSelUi(); S.dirty = true;
   }
   function updateSelUi() { const b = el("c3Del"); if (b) b.disabled = !S.sel; const m = el("c3Mini"); if (m) m.hidden = !(S.sel || S.tool !== "cursor"); }
@@ -351,6 +431,12 @@
       if (k !== key()) return;
       const changed = !S.cs.length || d.cs.length !== S.cs.length || (d.cs.length && S.cs.length && (d.cs[d.cs.length - 1][4] !== S.cs[S.cs.length - 1][4] || d.cs[d.cs.length - 1][0] !== S.cs[S.cs.length - 1][0]));
       S.data = d; S.name = d.name || S.sym; S.cs = d.cs; box.textContent = "";
+      if (S.resume != null && S.replay.on) {
+        const R = S.replay; let i = findIdx(S.cs, S.resume); S.resume = null;
+        let fell = false; if (i < 30) { fell = true; i = Math.min(30, S.cs.length - 1); hint("This timeframe has no older data, so replay starts at its first bars"); }
+        R.i = i; el("c3Rs").min = 30; el("c3Rs").max = S.cs.length - 1; el("c3Rs").value = R.i; force = force === "quiet" ? undefined : force; S.keepRange = false;
+        buildChart(); S.keepT = fell; replayRefresh(true); S.keepT = false; S.keepRange = false; header(); crossInfo(null); S.dirty = true; S.ready = true; return;
+      }
       if (!S.chart || force !== "quiet") buildChart(); else if (changed && !S.replay.on) fillSeries();
       if (force !== "quiet" && !S.keepRange) { try { const n = S.cs.length; S.chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 120), to: n + 10 }); } catch {} }
       S.keepRange = false; header(); crossInfo(null); S.dirty = true; S.ready = true;
@@ -367,7 +453,7 @@
     if (sym === S.sym && S.cs.length) { closeSheet(); return; }
     stopReplay(true); S.sym = sym; S.name = name || sym; lsSet("c3.sym", sym); S.cs = []; S.data = null; S.sel = null; S.pending = null; S.ai = S.ai.filter(d => d.sym === sym); loadDraws(); closeSheet(); renderFavBar(); load(); document.dispatchEvent(new CustomEvent("c3:symbol", { detail: { sym } }));
   }
-  function setTf(tf) { if (tf === S.tf) return; stopReplay(true); S.tf = tf; lsSet("c3.tf", tf); S.cs = []; S.keepRange = false; renderTfs(); load(); }
+  function setTf(tf) { if (tf === S.tf) return; if (S.replay.on) { const R = S.replay, c = S.cs[R.i]; S.resume = R.t || (c && c[0]); pauseReplay(); } S.tf = tf; lsSet("c3.tf", tf); S.cs = []; S.keepRange = false; renderTfs(); load(); }
   function renderTfs() { el("c3Tfs").innerHTML = TFS.map(([k, l]) => `<button type="button" class="c3chip${k === S.tf ? " on" : ""}" data-tf="${k}">${l}</button>`).join(""); const b = el("c3BarTf"); if (b) b.textContent = (TFS.find(t => t[0] === S.tf) || [0, S.tf])[1]; }
 
   /* ---------- favourites and instrument sheet ---------- */
@@ -390,8 +476,12 @@
   async function doSearch(q) { if (!q) { results = null; renderList(); return; } try { results = (await api("/api/c3/search?q=" + encodeURIComponent(q))).results || []; } catch { results = []; } renderList(); }
 
   /* ---------- indicators sheet ---------- */
-  const INDS = [["vol", "Volume"], ["ema20", "EMA 20"], ["ema50", "EMA 50"], ["ema200", "EMA 200"], ["sma20", "SMA 20"], ["bb", "Bollinger bands"], ["vwap", "VWAP (resets each day)"], ["rsi", "RSI 14"], ["macd", "MACD"]];
-  function renderInds() { el("c3IndList").innerHTML = INDS.map(([k, n]) => `<label class="c3ind"><input type="checkbox" data-ind="${k}"${S.ind[k] ? " checked" : ""}> ${n}</label>`).join(""); }
+  const INDS = [["On the price chart", [["vol", "Volume"], ["ema9", "EMA 9"], ["ema20", "EMA 20"], ["ema50", "EMA 50"], ["ema100", "EMA 100"], ["ema200", "EMA 200"], ["sma20", "SMA 20"], ["sma50", "SMA 50"], ["sma200", "SMA 200"], ["wma20", "WMA 20"], ["bb", "Bollinger bands"], ["vwap", "VWAP (resets each day)"], ["dc", "Donchian channel 20"], ["st", "Supertrend 10, 3"], ["ichi", "Ichimoku cloud"]]], ["In their own panel", [["rsi", "RSI 14"], ["macd", "MACD"], ["stoch", "Stochastic 14, 3, 3"], ["atr", "ATR 14"], ["cci", "CCI 20"], ["adx", "ADX 14 with DI+ and DI-"], ["willr", "Williams %R 14"], ["mom", "Momentum 10"], ["obv", "On balance volume"]]]];
+  const CTYPES = [["candles", "Candles"], ["hollow", "Hollow"], ["bars", "Bars"], ["line", "Line"], ["area", "Area"], ["ha", "Heikin Ashi"]];
+  function renderInds() {
+    el("c3IndList").innerHTML = `<div class="c3sec">Chart type</div><div class="c3grid">${CTYPES.map(([k, n]) => `<button type="button" class="c3chip${S.ct === k ? " on" : ""}" data-ct="${k}">${n}</button>`).join("")}</div><label class="c3ind"><input type="checkbox" data-log="1"${S.log ? " checked" : ""}> Log price scale</label>`
+      + INDS.map(([h, l]) => `<div class="c3sec">${h}</div>` + l.map(([k, n]) => `<label class="c3ind"><input type="checkbox" data-ind="${k}"${S.ind[k] ? " checked" : ""}> ${n}</label>`).join("")).join("");
+  }
 
   /* ---------- replay and practice trades ---------- */
   function startReplay(idx) {
@@ -423,7 +513,7 @@
     if (!silent) { fillSeries(); header(); crossInfo(null); }
   }
   function replayRefresh(rebuild) {
-    const R = S.replay; fillSeries(); header(); crossInfo(null); el("c3Rs").value = R.i;
+    const R = S.replay; if (!S.keepT && S.cs[R.i]) R.t = S.cs[R.i][0]; fillSeries(); header(); crossInfo(null); el("c3Rs").value = R.i;
     if (rebuild) { try { const n = R.i + 1; S.chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 100), to: n + 12 }); } catch {} }
     const t = R.trade, done = R.done, tot = done.reduce((a, x) => a + x.r, 0), w = done.filter(x => x.r > 0).length;
     el("c3Rsum").textContent = (done.length ? `${done.length} trades, ${w} won, total ${(tot >= 0 ? "+" : "") + tot.toFixed(2)}R` : "No practice trades yet") + (t ? ` · ${t.dir} open` : "");
@@ -456,7 +546,9 @@
   }
 
   /* ---------- tool bar ---------- */
-  const TOOLS = [["cursor", "Select"], ["trend", "Trend"], ["ray", "Ray"], ["hline", "Level"], ["rect", "Box"], ["fib", "Fib"], ["long", "Buy box"], ["short", "Sell box"], ["text", "Text"]];
+  const TOOLS = [["cursor", "Select"], ["trend", "Trend line"], ["ray", "Ray"], ["extended", "Extended line"], ["arrow", "Arrow"], ["hline", "Horizontal line"], ["hray", "Horizontal ray"], ["vline", "Vertical line"], ["cross", "Cross line"], ["channel", "Parallel channel"], ["brush", "Brush"], ["rect", "Rectangle"], ["ellipse", "Ellipse"], ["triangle", "Triangle"], ["fib", "Fib retracement"], ["measure", "Measure"], ["prange", "Price range"], ["drange", "Date range"], ["long", "Long position"], ["short", "Short position"], ["text", "Text"], ["arrowUp", "Arrow up"], ["arrowDn", "Arrow down"]];
+  const TGROUPS = [["Lines", ["trend", "ray", "extended", "arrow", "hline", "hray", "vline", "cross", "channel", "brush"]], ["Shapes", ["rect", "ellipse", "triangle"]], ["Fibonacci", ["fib"]], ["Measure", ["measure", "prange", "drange"]], ["Positions", ["long", "short"]], ["Notes and marks", ["text", "arrowUp", "arrowDn"]]];
+  const ONE_PT = { vline: 1, hray: 1, cross: 1, arrowUp: 1, arrowDn: 1 }, THREE = { channel: 1, triangle: 1 }, LINEY = { trend: 1, extended: 1, arrow: 1, measure: 1 }, BOXY = { rect: 1, prange: 1, drange: 1, ellipse: 1 };
 
   /* ---------- wiring ---------- */
   const openBs = id => { el(id).hidden = false; }, closeBs = id => { el(id).hidden = true; };
@@ -466,10 +558,12 @@
     el("c3TfBtn").onclick = () => openBs("c3TfSheet");
     el("c3Tfs").onclick = e => { const b = e.target.closest("[data-tf]"); if (b) { closeBs("c3TfSheet"); setTf(b.dataset.tf); } };
     el("c3DrawBtn").onclick = () => openBs("c3DrawSheet");
-    el("c3Tools").innerHTML = TOOLS.filter(t => t[0] !== "cursor").map(([k, n]) => `<button type="button" class="c3chip" data-t="${k}">${n}</button>`).join("") + `<button type="button" class="c3chip" id="c3Clr">Clear all</button>`;
+    el("c3Tools").innerHTML = TGROUPS.map(([h, l]) => `<div class="c3sec" style="grid-column:1/-1">${h}</div>` + l.map(k => `<button type="button" class="c3chip" data-t="${k}">${TOOLS.find(t => t[0] === k)[1]}</button>`).join("")).join("") + `<div class="c3sec" style="grid-column:1/-1">Manage</div><button type="button" class="c3chip" id="c3Undo">Undo last</button><button type="button" class="c3chip" id="c3Hide">Hide drawings</button><button type="button" class="c3chip" id="c3Clr">Clear all</button>`;
     el("c3Tools").onclick = e => {
       const b = e.target.closest("button"); if (!b) return;
-      if (b.dataset.t) { closeBs("c3DrawSheet"); setTool(b.dataset.t); return; }
+      if (b.dataset.t) { closeBs("c3DrawSheet"); S.hide = false; setTool(b.dataset.t); return; }
+      if (b.id === "c3Undo") { const l = S.draws.filter(d => !d.live); const d = l[l.length - 1]; if (d) { S.draws = S.draws.filter(x => x !== d); if (S.sel === d) S.sel = null; saveDraws(); syncPointer(); updateSelUi(); S.dirty = true; } return; }
+      if (b.id === "c3Hide") { S.hide = !S.hide; b.textContent = S.hide ? "Show drawings" : "Hide drawings"; S.dirty = true; return; }
       if (b.id === "c3Clr") { if (b.dataset.arm) { S.draws = []; S.ai = S.ai.filter(d => d.sym !== S.sym); S.sel = null; saveDraws(); syncPointer(); updateSelUi(); S.dirty = true; b.textContent = "Clear all"; delete b.dataset.arm; closeBs("c3DrawSheet"); } else { b.dataset.arm = 1; b.textContent = "Tap again"; setTimeout(() => { if (b.dataset.arm) { delete b.dataset.arm; b.textContent = "Clear all"; } }, 3000); } }
     };
     el("c3Mag").onclick = () => { S.magnet = !S.magnet; lsSet("c3.magnet", S.magnet); el("c3Mag").textContent = "Magnet " + (S.magnet ? "on" : "off"); };
@@ -486,7 +580,8 @@
     el("c3List").onclick = e => { const row = e.target.closest(".c3row"); if (!row) return; if (e.target.closest("[data-star]")) { toggleFav(row.dataset.sym, row.dataset.name); return; } if (sheetMode === "add") { if (!S.fav.some(f => f.sym === row.dataset.sym)) toggleFav(row.dataset.sym, row.dataset.name); closeSheet(); return; } setSym(row.dataset.sym, row.dataset.name); };
     el("c3Star").onclick = () => toggleFav(S.sym, S.name);
     el("c3IndBtn").onclick = () => { renderInds(); openBs("c3Ind"); };
-    el("c3IndList").onchange = e => { const k = e.target.dataset.ind; if (!k) return; S.ind[k] = e.target.checked; lsSet("c3.ind", S.ind); buildChart(); };
+    el("c3IndList").onclick = e => { const b = e.target.closest("[data-ct]"); if (!b) return; S.ct = b.dataset.ct; lsSet("c3.ct", S.ct); buildChart(); renderInds(); };
+    el("c3IndList").onchange = e => { if (e.target.dataset.log) { S.log = e.target.checked; lsSet("c3.log", S.log); buildChart(); return; } const k = e.target.dataset.ind; if (!k) return; S.ind[k] = e.target.checked; lsSet("c3.ind", S.ind); buildChart(); };
     el("c3RepBtn").onclick = () => { if (S.replay.on) { stopReplay(); el("c3RepBtn").classList.remove("on"); } else replaySheet(); };
     el("c3Rset").onclick = replaySheet;
     el("c3AiBtn").onclick = () => { if (window.c3Analyse) window.c3Analyse(); };
