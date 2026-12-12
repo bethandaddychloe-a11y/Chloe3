@@ -496,11 +496,13 @@
     sh.firstChild.innerHTML = rows.map(([k, t]) => `<button type="button" class="rpRow" data-k="${k}"><span class="rd${rpMode === k ? " on" : ""}"></span><span>${t}</span><i>${ic[k]}</i></button>`).join("")
       + `<div id="rpDate" class="rpRow" hidden style="gap:8px"><input type="date" id="rpDateIn" class="inp" style="flex:1"><button type="button" class="c3chip" id="rpDateGo">Start</button></div>`
       + `<div class="rpRow" style="gap:8px;border-top:1px solid var(--line)"><span style="white-space:nowrap">Strategy name</span><input class="inp" id="rpStrat" maxlength="40" value="${(lsGet("c3.strat", "My strategy") + "").replace(/"/g, "&quot;")}" style="flex:1;min-width:0"></div>`
+      + `<button type="button" class="rpRow" id="rpAuto" style="border-top:1px solid var(--line)"><span class="ck">${autoShots() ? "✓" : ""}</span><span>Screenshot every trade (entry and exit)</span></button>`
       + `<button type="button" class="rpRow" id="rpTrd" style="border-top:1px solid var(--line)"><span class="ck">${showTrade ? "✓" : ""}</span><span>Show trading buttons</span></button>`;
     sh.hidden = false;
     const sn = el("rpStrat"); if (sn) sn.oninput = () => lsSet("c3.strat", sn.value.trim() || "My strategy");
     sh.firstChild.onclick = e => {
       const t = e.target.closest("button, .rpRow"); if (!t) return;
+      if (t.id === "rpAuto") { lsSet("c3.autoshot", !autoShots()); replaySheet(); return; }
       if (t.id === "rpTrd") { showTrade = !showTrade; if (S.replay.on) el("c3Rtrd").hidden = !showTrade; replaySheet(); return; }
       if (t.id === "rpDateGo") { const v = el("rpDateIn").value; if (!v) return; const ts = Date.parse(v + "T00:00:00Z") / 1000; let i = S.cs.findIndex(c => c[0] >= ts); if (i < 0) i = S.cs.length - 1; sh.hidden = true; stopReplay(true); startReplay(i); return; }
       const k = t.dataset && t.dataset.k; if (!k) return; rpMode = k;
@@ -511,7 +513,7 @@
   }
   function hint(t) { const h = el("c3Hint"); if (!h) return; h.textContent = t; h.style.display = "block"; setTimeout(() => { h.style.display = ""; }, 2500); }
   function stopReplay(silent) {
-    const R = S.replay; if (!R.on) return; if (R.trade && S.cs[R.i]) closeTrade(S.cs[R.i][4], "replay ended"); R.on = false; R.playing = false; clearInterval(R.timer); R.trade = null; S.ephemeral = []; el("c3Replay").hidden = true;
+    const R = S.replay; if (!R.on) return; if (R.trade && S.cs[R.i]) closeTrade(S.cs[R.i][4], "replay ended", true); R.on = false; R.playing = false; clearInterval(R.timer); R.trade = null; S.ephemeral = []; el("c3Replay").hidden = true;
     if (!silent) { fillSeries(); header(); crossInfo(null); }
   }
   function replayRefresh(rebuild) {
@@ -520,6 +522,7 @@
     const t = R.trade, done = R.done, tot = done.reduce((a, x) => a + x.r, 0), w = done.filter(x => x.r > 0).length;
     el("c3Rsum").textContent = (done.length ? `${done.length} trades, ${w} won, total ${(tot >= 0 ? "+" : "") + tot.toFixed(2)}R` : "No practice trades yet") + (t ? ` · ${t.dir} open` : "");
     S.ephemeral = t ? [t.box] : []; S.dirty = true;
+    if (R.pendShot) { const ps = R.pendShot; R.pendShot = null; setTimeout(() => { try { const id = takeShot(ps.note); if (id) ps.shots.push(id); } catch {} }, 90); }
   }
   function replayStep(n) {
     const R = S.replay; const next = Math.min(S.cs.length - 1, Math.max(30, R.i + n)); if (next === R.i && n > 0) { pauseReplay(); return; }
@@ -534,19 +537,45 @@
     const R = S.replay; if (R.trade) { closeTrade(visibleCs()[R.i][4], "closed by you"); }
     const cs = S.cs, c = cs[R.i], a = atrAt(cs, R.i) || c[4] * 0.002, buy = dir === "BUY", e = c[4];
     const sl = buy ? e - R.slAtr * a : e + R.slAtr * a, tp = buy ? e + R.tpAtr * a : e - R.tpAtr * a;
-    R.trade = { dir, e, sl, tp, openT: c[0], box: { id: "rt", live: true, type: buy ? "long" : "short", pts: [{ t: c[0], p: e }], sl, tp, w: (TFSEC[S.tf] || 60) * 25 } };
+    R.trade = { dir, e, sl, tp, shots: [], openT: c[0], box: { id: "rt", live: true, type: buy ? "long" : "short", pts: [{ t: c[0], p: e }], sl, tp, w: (TFSEC[S.tf] || 60) * 25 } };
     replayRefresh(false);
+    if (autoShots()) setTimeout(() => { try { const id = takeShot(`${dir} entry ${e.toFixed(precisionOf(e))}`); if (id && R.trade) R.trade.shots.push(id); } catch {} }, 90);
   }
   function checkTrade(c) {
     const R = S.replay, t = R.trade; if (!t) return; const buy = t.dir === "BUY", risk = Math.abs(t.e - t.sl);
     const slHit = buy ? c[3] <= t.sl : c[2] >= t.sl, tpHit = buy ? c[2] >= t.tp : c[3] <= t.tp;
     if (slHit) closeTrade(t.sl, "stopped out"); else if (tpHit) closeTrade(t.tp, "target hit");
   }
-  function closeTrade(px, why) {
+  function closeTrade(px, why, now) {
     const R = S.replay, t = R.trade; if (!t) return; const buy = t.dir === "BUY", risk = Math.abs(t.e - t.sl), r = ((buy ? px - t.e : t.e - px) / risk);
     R.done.push({ dir: t.dir, r, why });
-    try { document.dispatchEvent(new CustomEvent("c3:bt", { detail: { sym: S.sym, name: S.name, tf: S.tf, strat: lsGet("c3.strat", "My strategy"), dir: t.dir, e: t.e, sl: t.sl, tp: t.tp, r: Math.round(r * 100) / 100, why, openT: t.openT, closeT: (S.cs[S.replay.i] || [0])[0], at: Date.now() } })); } catch {} t.box.res = `${r >= 0 ? "+" : ""}${r.toFixed(2)}R ${why}`; S.draws.push(Object.assign({}, t.box, { id: uid(), live: true, ephemeralDone: true })); R.trade = null;
+    try { document.dispatchEvent(new CustomEvent("c3:bt", { detail: { sym: S.sym, name: S.name, tf: S.tf, strat: lsGet("c3.strat", "My strategy"), dir: t.dir, e: t.e, sl: t.sl, tp: t.tp, r: Math.round(r * 100) / 100, why, openT: t.openT, closeT: (S.cs[S.replay.i] || [0])[0], at: Date.now(), shots: t.shots || [] } })); } catch {}
+    if (autoShots()) { const note = `${t.dir} exit ${px.toFixed(precisionOf(px))} (${why}) ${r >= 0 ? "+" : ""}${r.toFixed(2)}R`; if (now) { const id = takeShot(note); if (id) t.shots.push(id); } else R.pendShot = { note, shots: t.shots }; } t.box.res = `${r >= 0 ? "+" : ""}${r.toFixed(2)}R ${why}`; S.draws.push(Object.assign({}, t.box, { id: uid(), live: true, ephemeralDone: true })); R.trade = null;
   }
+
+  /* ---------- screenshots (kept on this device in IndexedDB) ---------- */
+  const idb = () => new Promise((res, rej) => { try { const r = indexedDB.open("c3shots", 1); r.onupgradeneeded = () => r.result.createObjectStore("s", { keyPath: "id" }); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); } catch (e) { rej(e); } });
+  const shotPut = async o => { try { const db = await idb(); await new Promise(res => { const tx = db.transaction("s", "readwrite"); tx.objectStore("s").put(o); tx.oncomplete = () => res(); tx.onerror = () => res(); }); shotPrune(); } catch {} };
+  const shotGet = async id => { try { const db = await idb(); return await new Promise(res => { const r = db.transaction("s").objectStore("s").get(id); r.onsuccess = () => res(r.result || null); r.onerror = () => res(null); }); } catch { return null; } };
+  const shotAll = async () => { try { const db = await idb(); return await new Promise(res => { const out = [], r = db.transaction("s").objectStore("s").openCursor(); r.onsuccess = () => { const c = r.result; if (c) { const v = c.value; out.push({ id: v.id, t: v.t, loose: v.loose, label: v.label, sym: v.sym, tf: v.tf }); c.continue(); } else res(out); }; r.onerror = () => res(out); }); } catch { return []; } };
+  const shotDel = async ids => { try { const db = await idb(); await new Promise(res => { const tx = db.transaction("s", "readwrite"), st = tx.objectStore("s"); (Array.isArray(ids) ? ids : [ids]).forEach(i => st.delete(i)); tx.oncomplete = () => res(); tx.onerror = () => res(); }); } catch {} };
+  async function shotPrune() { const all = await shotAll(); if (all.length > 400) { all.sort((a, b) => a.t - b.t); await shotDel(all.slice(0, all.length - 400).map(x => x.id)); } }
+  function snapCanvas(label) {
+    if (!S.chart || !cv) return null; try { drawAll(); } catch {}
+    const base = S.chart.takeScreenshot(), sc = Math.min(1, 760 / base.width), out = document.createElement("canvas"); out.width = Math.round(base.width * sc); out.height = Math.round(base.height * sc) + 26;
+    const g = out.getContext("2d"); g.fillStyle = css("--bg"); g.fillRect(0, 0, out.width, out.height);
+    g.drawImage(base, 0, 26, out.width, out.height - 26); g.drawImage(cv, 0, 26, out.width, out.height - 26);
+    g.fillStyle = css("--fg"); g.font = "600 13px ui-monospace, Menlo, monospace"; g.textBaseline = "middle"; g.fillText(label.slice(0, 90), 8, 13);
+    return out.toDataURL("image/jpeg", 0.72);
+  }
+  function takeShot(note, loose) {
+    const R = S.replay, c = S.cs[R.on ? R.i : S.cs.length - 1], when = c ? new Date(c[0] * 1000).toISOString().slice(0, 16).replace("T", " ") + " UTC" : "";
+    const lab = `${S.sym.replace(/=F$|-USD$|=X$|^\^/g, "")} ${(TFS.find(t => t[0] === S.tf) || [0, S.tf])[1]} · ${note} · ${when}`, data = snapCanvas(lab); if (!data) return null;
+    const id = "s" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    shotPut({ id, data, t: Date.now(), sym: S.sym, tf: S.tf, label: note, loose: !!loose }); return id;
+  }
+  window.c3Shot = { get: shotGet, all: shotAll, del: shotDel, take: takeShot };
+  const autoShots = () => lsGet("c3.autoshot", true);
 
   /* ---------- tool bar ---------- */
   const TOOLS = [["cursor", "Select"], ["trend", "Trend line"], ["ray", "Ray"], ["extended", "Extended line"], ["arrow", "Arrow"], ["hline", "Horizontal line"], ["hray", "Horizontal ray"], ["vline", "Vertical line"], ["cross", "Cross line"], ["channel", "Parallel channel"], ["brush", "Brush"], ["rect", "Rectangle"], ["ellipse", "Ellipse"], ["triangle", "Triangle"], ["fib", "Fib retracement"], ["measure", "Measure"], ["prange", "Price range"], ["drange", "Date range"], ["long", "Long position"], ["short", "Short position"], ["text", "Text"], ["arrowUp", "Arrow up"], ["arrowDn", "Arrow down"]];
@@ -587,6 +616,7 @@
     el("c3IndList").onchange = e => { if (e.target.dataset.log) { S.log = e.target.checked; lsSet("c3.log", S.log); buildChart(); return; } const k = e.target.dataset.ind; if (!k) return; S.ind[k] = e.target.checked; lsSet("c3.ind", S.ind); buildChart(); };
     el("c3RepBtn").onclick = () => { if (S.replay.on) { stopReplay(); el("c3RepBtn").classList.remove("on"); } else replaySheet(); };
     el("c3Rset").onclick = replaySheet;
+    el("c3Cam").onclick = () => { const R = S.replay; const open = R.on && R.trade; const id = takeShot(open ? "manual (trade open)" : R.on ? "manual (replay)" : "manual", !open); if (!id) { hint("Could not take the screenshot"); return; } if (open) R.trade.shots.push(id); hint(open ? "Screenshot saved with this trade" : "Screenshot saved. Find it in Log, then Backtests"); };
     const setMax = on => { document.body.classList.toggle("c3max", on); el("c3Unmax").hidden = !on; lsSet("c3.max", on); S.dirty = true; setTimeout(() => { try { window.dispatchEvent(new Event("resize")); } catch {} }, 60); };
     el("c3Max").onclick = () => setMax(true); el("c3Unmax").onclick = () => setMax(false); window.c3ExitMax = () => setMax(false);
     const setRmin = on => { el("c3Replay").classList.toggle("min", on); el("c3Rmin").textContent = on ? "⌃" : "⌄"; lsSet("c3.rmin", on); S.dirty = true; };
@@ -1125,24 +1155,52 @@
   const dt = t => t ? new Date(t * 1000).toISOString().slice(0, 16).replace("T", " ") : "";
 
   /* ----- backtests ----- */
-  let btStrat = "all", armClear = false;
-  document.addEventListener("c3:bt", e => { BT.d.rows.push(Object.assign({ id: Math.random().toString(36).slice(2, 9) }, e.detail)); if (BT.d.rows.length > 2000) BT.d.rows.shift(); BT.save(); if (!el("btWrap").hidden) drawBt(); });
+  let btStrat = "all", btSess = "all", armClear = false;
+  const SESS = [["asia", "Asia", 0, 7], ["london", "London", 7, 12], ["overlap", "London + New York", 12, 16], ["ny", "New York", 16, 21], ["late", "Late and quiet", 21, 24]], DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const sessOf = t => { if (!t) return null; const h = new Date(t * 1000).getUTCHours(); return (SESS.find(x => h >= x[2] && h < x[3]) || SESS[4])[0]; };
+  const localRange = (a, b) => { const o = -new Date().getTimezoneOffset() / 60, f = h => { const x = ((h + o) % 24 + 24) % 24; return String(Math.floor(x)).padStart(2, "0") + ":" + String(Math.round((x % 1) * 60)).padStart(2, "0"); }; return f(a) + " to " + f(b); };
+  function sessTable(rows) {
+    const by = {}; SESS.forEach(x => { by[x[0]] = []; }); rows.forEach(r => { const k = sessOf(r.openT); if (k) by[k].push(r); });
+    const list = SESS.map(x => ({ k: x[0], name: x[1], a: x[2], b: x[3], st: stats(by[x[0]]) })), cand = list.filter(x => x.st.n >= 5).sort((p, q) => q.st.avg - p.st.avg), best = cand[0] && cand[0].st.avg > 0 ? cand[0] : null;
+    const day = DAYS.map((d, i) => { const rr = rows.filter(r => r.openT && new Date(r.openT * 1000).getUTCDay() === i); return { d, st: stats(rr) }; }).filter(x => x.st.n);
+    let msg;
+    if (!rows.some(r => r.openT)) msg = "No trade times yet.";
+    else if (!cand.length) msg = "Take at least 5 trades in a session before comparing sessions.";
+    else if (!best) msg = "No session has a positive average yet.";
+    else { const q = best.st.n >= 20 && best.st.lo > 0 ? "This looks reliable." : best.st.n >= 10 ? "An early sign, not proof." : "Only a hint so far, you need more trades."; msg = `${best.name} is the best so far: ${sgn(best.st.avg)}R average over ${best.st.n} trades, ${fx(best.st.win, 0)}% wins. ${q}`; }
+    const mx = Math.max(0.01, ...list.map(x => Math.abs(x.st.avg)));
+    return `<h3 class="h-sec">Best session</h3><p style="margin:0 0 6px;line-height:1.45">${msg}</p>` + list.map(x => `<button type="button" class="ppRow" data-sess="${x.k}" style="width:100%;background:none;border-left:0;border-right:0;border-bottom:0;color:inherit;font:inherit;text-align:left;cursor:pointer${btSess === x.k ? ";outline:2px solid var(--accent);outline-offset:-2px" : ""}"><div style="min-width:0;flex:1"><b>${x.name}${best && best.k === x.k ? " ★" : ""}</b><div class="note">${String(x.a).padStart(2, "0")}:00 to ${String(x.b).padStart(2, "0")}:00 UTC (${localRange(x.a, x.b)} your time)</div>${x.st.n ? `<div style="height:6px;border-radius:3px;margin-top:5px;width:${Math.max(4, Math.abs(x.st.avg) / mx * 100).toFixed(0)}%;background:var(--${x.st.avg >= 0 ? "buy" : "sell"})"></div>` : ""}</div><div style="text-align:right"><b class="${x.st.avg >= 0 ? "trBuy" : "trSell"}">${x.st.n ? sgn(x.st.avg) + "R" : "-"}</b><div class="note">${x.st.n} trades${x.st.n ? ", " + fx(x.st.win, 0) + "% won" : ""}</div></div></button>`).join("")
+      + (day.length ? `<div class="note" style="margin-top:8px">By day: ${day.map(x => `${x.d} ${sgn(x.st.avg)}R (${x.st.n})`).join(" · ")}</div>` : "") + `<p class="note">Tap a session to show only its trades. Times are when the trade was opened.</p>`;
+  }
+  document.addEventListener("c3:bt", e => { const row = Object.assign({ id: Math.random().toString(36).slice(2, 9) }, e.detail); BT.d.rows.push(row); if (BT.d.rows.length > 2000) BT.d.rows.shift(); BT.save(); setTimeout(() => { BT.save(); if (!el("btWrap").hidden) drawBt(); }, 900); if (!el("btWrap").hidden) drawBt(); });
+  function lightbox(id, loose) {
+    let lb = el("btLb"); if (!lb) { lb = document.createElement("div"); lb.id = "btLb"; lb.style.cssText = "position:fixed;inset:0;z-index:30;background:#000e;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:12px"; document.body.appendChild(lb); lb.addEventListener("click", async ev => { if (ev.target.id === "btLbX" || ev.target === lb) lb.hidden = true; if (ev.target.id === "btLbDel") { await window.c3Shot.del(ev.target.dataset.id); lb.hidden = true; drawBt(); } }); }
+    lb.hidden = false; lb.innerHTML = `<p class="note" style="color:#fff">Loading…</p>`;
+    window.c3Shot.get(id).then(o => { if (!o) { lb.innerHTML = `<p style="color:#fff">This screenshot is no longer stored on this device.</p><button class="btn" id="btLbX" type="button">Close</button>`; return; } lb.innerHTML = `<img src="${o.data}" alt="Chart screenshot" style="max-width:100%;max-height:78vh;border-radius:8px"><div style="display:flex;gap:8px"><a class="btn" download="chloe3-${esc(o.sym)}-${o.id}.jpg" href="${o.data}">Save image</a>${loose ? `<button class="btn" id="btLbDel" data-id="${o.id}" type="button">Delete</button>` : ""}<button class="btn" id="btLbX" type="button">Close</button></div>`; });
+  }
+  async function hydrate() { document.querySelectorAll("#btWrap img[data-shot]").forEach(async im => { const o = await window.c3Shot.get(im.dataset.shot); if (o) im.src = o.data; else im.style.display = "none"; }); }
   function drawBt() {
     const box = el("btWrap"); if (!box) return;
     const all = BT.d.rows, strats = [...new Set(all.map(x => x.strat || "My strategy"))];
     if (btStrat !== "all" && !strats.includes(btStrat)) btStrat = "all";
-    const rows = btStrat === "all" ? all : all.filter(x => (x.strat || "My strategy") === btStrat), st = stats(rows), v = verdict(st);
+    const rows0 = btStrat === "all" ? all : all.filter(x => (x.strat || "My strategy") === btStrat), rows = btSess === "all" ? rows0 : rows0.filter(x => sessOf(x.openT) === btSess), st = stats(rows0), v = verdict(st);
     box.innerHTML = `<p class="note" style="margin:0 0 8px">Every practice trade you close in Replay is logged here. Set the strategy name in Replay, then ⚙.</p>
       <div class="pkTabs"><button type="button" class="c3chip" data-s="all" aria-pressed="${btStrat === "all"}">All (${all.length})</button>${strats.map(s => `<button type="button" class="c3chip" data-s="${esc(s)}" aria-pressed="${btStrat === s}">${esc(s)}</button>`).join("")}</div>
       ${st.n ? `<div class="trv" style="border-left:4px solid ${v.c}"><b style="color:${v.c};font-size:17px">${v.h}</b><p style="margin:6px 0 0;line-height:1.45">${v.t}</p></div>${tiles(st)}${curveSvg(st.curve)}
       <p class="note">Average ${sgn(st.avg)}R, likely range ${sgn(st.lo)}R to ${sgn(st.hi)}R. Longest losing run ${st.worst}. Best ${sgn(st.best)}R, worst ${sgn(st.wrst)}R. 1R is the amount you risk on one trade.</p>
-      <h3 class="h-sec">Trades</h3>${rows.slice(-60).reverse().map(x => `<div class="ppRow"><div><b>${esc((x.sym || "").replace(/=F$|-USD$|=X$|^\^/g, ""))}</b> ${esc(x.tf || "")} <span class="${x.dir === "BUY" ? "trBuy" : "trSell"}">${esc(x.dir)}</span><div class="note">${esc(x.strat || "")} · ${esc(dt(x.openT))} · ${esc(x.why || "")}</div></div><b class="${x.r >= 0 ? "trBuy" : "trSell"}">${sgn(x.r)}R</b></div>`).join("")}
-      <p class="foot">Replay results are optimistic: you can see how the chart looked before and after. Treat a good result as a reason to test on paper, not as proof.</p>
-      <div class="actions"><button class="btn small" id="btClr" type="button">Clear backtest log</button></div>` : `<p class="note">No backtest trades yet. Open the Chart tab, tap Replay, pick a start, then use Buy and Sell as the chart plays forward. Each closed trade appears here with the result in R.</p>`}`;
+      ${sessTable(rows0)}
+      <h3 class="h-sec">Trades${btSess !== "all" ? " (" + (SESS.find(x => x[0] === btSess) || [0, ""])[1] + " only, " + rows.length + ")" : ""}</h3>${rows.slice(-60).reverse().map(x => `<div class="ppRow"><div style="min-width:0"><b>${esc((x.sym || "").replace(/=F$|-USD$|=X$|^\^/g, ""))}</b> ${esc(x.tf || "")} <span class="${x.dir === "BUY" ? "trBuy" : "trSell"}">${esc(x.dir)}</span><div class="note">${esc(x.strat || "")} · ${esc(dt(x.openT))} · ${esc(((SESS.find(q => q[0] === sessOf(x.openT)) || [0, ""])[1]))} · ${esc(x.why || "")}</div>${(x.shots || []).length ? `<div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap">${x.shots.map(id => `<img data-shot="${id}" alt="Trade screenshot" style="width:84px;height:56px;object-fit:cover;border-radius:6px;border:1px solid var(--line);cursor:pointer;background:var(--surface)">`).join("")}</div>` : ""}</div><b class="${x.r >= 0 ? "trBuy" : "trSell"}">${sgn(x.r)}R</b></div>`).join("")}
+      <div id="btLoose"></div>
+      <p class="foot">Screenshots are saved on this device only. Replay results are optimistic: you can see how the chart looked before and after. Treat a good result as a reason to test on paper, not as proof.</p>
+      <div class="actions"><button class="btn small" id="btClr" type="button">Clear backtest log</button></div>` : `<p class="note">No backtest trades yet. Open the Chart tab, tap Replay, pick a start, then use Buy and Sell as the chart plays forward. Each closed trade appears here with the result in R. Use the camera button on the chart to save screenshots.</p>`}`;
+    hydrate(); window.c3Shot.all().then(L => { const lb = el("btLoose"), loose = L.filter(x => x.loose).sort((a, b) => b.t - a.t).slice(0, 24); if (!lb) return; lb.innerHTML = loose.length ? `<h3 class="h-sec">Saved screenshots (${loose.length})</h3><div style="display:flex;gap:6px;flex-wrap:wrap">${loose.map(x => `<img data-loose="${x.id}" data-shot="${x.id}" alt="Screenshot ${esc(x.label || "")}" style="width:96px;height:64px;object-fit:cover;border-radius:6px;border:1px solid var(--line);cursor:pointer">`).join("")}</div>` : ""; hydrate(); });
   }
   document.addEventListener("click", e => {
+    const lo = e.target.closest("#btLoose [data-loose]"); if (lo) { lightbox(lo.dataset.loose, true); return; }
+    const im = e.target.closest("#btWrap img[data-shot]"); if (im) { lightbox(im.dataset.shot, false); return; }
+    const se = e.target.closest("#btWrap [data-sess]"); if (se) { btSess = btSess === se.dataset.sess ? "all" : se.dataset.sess; drawBt(); return; }
     const b = e.target.closest("#btWrap [data-s]"); if (b) { btStrat = b.dataset.s; drawBt(); return; }
-    if (e.target.id === "btClr") { if (!armClear) { armClear = true; e.target.textContent = "Tap again to clear"; setTimeout(() => { armClear = false; const x = el("btClr"); if (x) x.textContent = "Clear backtest log"; }, 3000); return; } armClear = false; BT.d.rows = []; BT.save(); drawBt(); }
+    if (e.target.id === "btClr") { if (!armClear) { armClear = true; e.target.textContent = "Tap again to clear"; setTimeout(() => { armClear = false; const x = el("btClr"); if (x) x.textContent = "Clear backtest log"; }, 3000); return; } armClear = false; const ids = BT.d.rows.flatMap(r => r.shots || []); window.c3Shot.del(ids); BT.d.rows = []; BT.save(); drawBt(); }
   });
   window.c3BtShow = () => { drawBt(); BT.load(drawBt); };
 
