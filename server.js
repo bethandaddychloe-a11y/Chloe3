@@ -862,7 +862,29 @@ async function c3Deep(sym, tf, around) {
   c3Cache.set(key, { at: Date.now(), v }); if (c3Cache.size > 200) c3Cache.delete(c3Cache.keys().next().value);
   return v;
 }
-async function c3Candles(sym, tf, around) {
+/* gold / silver: real spot from Twelve Data (optional live mode) and the futures-minus-spot gap */
+const C3_SPOT = { "GC=F": "XAU/USD", "XAUUSD=X": "XAU/USD", "SI=F": "XAG/USD", "XAGUSD=X": "XAG/USD" }, C3_SPOT_IV = { "1m": "1min", "5m": "5min", "15m": "15min", "30m": "30min", "1h": "1h", "4h": "4h", "1d": "1day", "1w": "1week" };
+async function c3SpotCandles(sym0, tf) {
+  const td = C3_SPOT[sym0], iv = C3_SPOT_IV[tf]; if (!td || !iv) throw new Error("No spot feed for this symbol");
+  return cached("spot|" + td + "|" + tf, 55000, async () => {
+    const j = await getJson(`https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(td)}&interval=${iv}&outputsize=1500&timezone=UTC&order=asc&apikey=${need("TWELVE_KEY")}`);
+    if (j.status === "error" || !Array.isArray(j.values) || !j.values.length) throw new Error(String(j.message || "Twelve Data returned no spot candles").slice(0, 140));
+    const cs = j.values.map(r => [Math.floor(Date.parse(r.datetime.length > 10 ? r.datetime.replace(" ", "T") + "Z" : r.datetime + "T00:00:00Z") / 1000), +r.open, +r.high, +r.low, +r.close, +r.volume || 0]).filter(c => c.every(Number.isFinite)).sort((a, b) => a[0] - b[0]);
+    const last = cs[cs.length - 1][0]; let pcl = cs[0][4]; for (let q = cs.length - 1; q >= 0; q--) if (cs[q][0] <= last - 86400) { pcl = cs[q][4]; break; }
+    return { sym: sym0, tf, name: td === "XAU/USD" ? "Gold spot (XAUUSD)" : "Silver spot (XAGUSD)", type: "", exchange: "Twelve Data spot", currency: "USD", price: cs[cs.length - 1][4], prevClose: pcl, tz: "UTC", gmtoffset: 0, spot: true, cs };
+  });
+}
+async function c3Basis(sym0) {
+  const td = C3_SPOT[sym0]; if (!td) return null; const fut = td === "XAU/USD" ? "GC=F" : "SI=F";
+  return cached("basis|" + td, 45000, async () => {
+    const [f, sp] = await Promise.all([c3Quote(fut), getJson(`https://api.twelvedata.com/price?symbol=${encodeURIComponent(td)}&apikey=${need("TWELVE_KEY")}`)]);
+    const spot = +sp.price; if (!f || !Number.isFinite(spot)) throw new Error("Could not read both prices");
+    return { fut: f.price, spot, basis: +(f.price - spot).toFixed(2), at: Date.now() };
+  });
+}
+async function c3Candles(sym0, tf, around, spot) {
+  if (spot && !around && C3_SPOT[sym0] && C3_SPOT_IV[tf]) { try { return await c3SpotCandles(sym0, tf); } catch (e) { const v = await c3Candles(sym0, tf, 0, false); return Object.assign({}, v, { spotErr: String((e && e.message) || e).slice(0, 140) }); } }
+  const al = C3_ALIAS[sym0], sym = al ? al[0] : sym0;
   const def = C3_TF[tf]; if (!def) throw new Error("Unknown timeframe");
   if (!/^[A-Za-z0-9.=^\-_]{1,20}$/.test(sym || "")) throw new Error("Unknown symbol");
   let deepErr = "";
@@ -878,7 +900,9 @@ async function c3Candles(sym, tf, around) {
   r.timestamp.forEach((t, i) => { if ([q.open[i], q.high[i], q.low[i], q.close[i]].every(x => typeof x === "number")) cs.push([t, +q.open[i].toPrecision(8), +q.high[i].toPrecision(8), +q.low[i].toPrecision(8), +q.close[i].toPrecision(8), q.volume && q.volume[i] || 0]); });
   if (tf === "4h") cs = c3Agg(cs, 14400);
   const m = r.meta || {};
-  const v = { sym, tf, name: m.longName || m.shortName || sym, type: m.instrumentType || "", exchange: m.fullExchangeName || m.exchangeName || "", currency: m.currency || "", price: m.regularMarketPrice, prevClose: m.chartPreviousClose, tz: m.exchangeTimezoneName || "UTC", gmtoffset: m.gmtoffset || 0, cs };
+  const lastT = cs.length ? cs[cs.length - 1][0] : 0; let pcl = m.chartPreviousClose;
+  if (cs.length > 1) { if (tf === "1d" || tf === "1w") pcl = cs[cs.length - 2][4]; else { for (let q = cs.length - 1; q >= 0; q--) if (cs[q][0] <= lastT - 86400) { pcl = cs[q][4]; break; } } }
+  const v = { sym: sym0, tf, name: al ? al[1] : (m.longName || m.shortName || sym), type: m.instrumentType || "", exchange: m.fullExchangeName || m.exchangeName || "", currency: m.currency || "", price: m.regularMarketPrice, prevClose: pcl, tz: m.exchangeTimezoneName || "UTC", gmtoffset: m.gmtoffset || 0, cs };
   c3Cache.set(key, { at: Date.now(), v });
   if (c3Cache.size > 200) c3Cache.delete(c3Cache.keys().next().value);
   return deepErr ? Object.assign({}, v, { deepErr }) : v;
@@ -943,14 +967,16 @@ async function c3Explore(topic) {
   return v;
 }
 const c3QCache = new Map();
-async function c3Quote(sym) {
+const C3_ALIAS = { "XAUUSD=X": ["GC=F", "Gold (XAUUSD, futures price)"], "XAGUSD=X": ["SI=F", "Silver (XAGUSD, futures price)"] };
+async function c3Quote(sym0) {
+  const al = C3_ALIAS[sym0], sym = al ? al[0] : sym0;
   if (!/^[A-Za-z0-9.=^\-_]{1,20}$/.test(sym || "")) return null;
   const hit = c3QCache.get(sym); if (hit && Date.now() - hit.at < 20000) return hit.v;
   let v = null;
   try {
     const j = await getJson(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?interval=1d&range=5d`, C3_UA);
     const m = j && j.chart && j.chart.result && j.chart.result[0] && j.chart.result[0].meta;
-    if (m && typeof m.regularMarketPrice === "number") v = { sym, price: m.regularMarketPrice, prev: m.chartPreviousClose || m.previousClose || null, name: m.longName || m.shortName || sym };
+    if (m && typeof m.regularMarketPrice === "number") v = { sym: sym0, price: m.regularMarketPrice, prev: m.chartPreviousClose || m.previousClose || null, name: al ? al[1] : (m.longName || m.shortName || sym) };
   } catch (e) {}
   if (v) c3QCache.set(sym, { at: Date.now(), v });
   return v;
@@ -988,9 +1014,10 @@ async function api(req, res, u) {
   }
   if (E.ACCESS_KEY && !same(req.headers["x-access"] || "", E.ACCESS_KEY)) return send(res, 401, { error: "locked" });
   if (p === "/api/ping") return send(res, 200, { ok: true });
-  if (p === "/api/c3/candles") return send(res, 200, await c3Candles(q.get("sym"), q.get("tf") || "1h", +q.get("around") || 0));
+  if (p === "/api/c3/candles") return send(res, 200, await c3Candles(q.get("sym"), q.get("tf") || "1h", +q.get("around") || 0, q.get("spot") === "1"));
   if (p === "/api/c3/explore") return send(res, 200, await c3Explore(q.get("topic")));
   if (p === "/api/c3/search") return send(res, 200, { results: await c3Search(q.get("q")) });
+  if (p === "/api/c3/basis") return send(res, 200, { basis: await c3Basis(q.get("sym")).catch(e => ({ error: String(e.message || e).slice(0, 120) })) });
   if (p === "/api/c3/quotes") { const list = String(u.searchParams.get("syms") || "").split(",").slice(0, 30); const out = await Promise.all(list.map(c3Quote)); return send(res, 200, { quotes: out.filter(Boolean) }); }
   if (p === "/api/c3/kv") { try { return await c3Kv(req, res, u); } catch (e) { return send(res, 400, { error: e.message }); } }
   if (p === "/api/c3/trinity" && req.method === "POST") { try { return send(res, 200, await c3Trinity(await readBody(req, 60000))); } catch (e) { return send(res, 400, { error: e.message }); } }

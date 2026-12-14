@@ -462,11 +462,19 @@
   }
 
   /* ---------- loading ---------- */
+  const GOLDY = /^(GC=F|SI=F|XAUUSD=X|XAGUSD=X)$/;
+  let basisAt = 0;
+  async function basisUpdate() {
+    const b = el("c3Basis"); if (!b) return; if (!GOLDY.test(S.sym) || (S.data && S.data.spot)) { b.textContent = ""; return; }
+    if (Date.now() - basisAt < 60000) return; basisAt = Date.now();
+    try { const r = await api("/api/c3/basis?sym=" + encodeURIComponent(S.sym)), x = r.basis; if (!x || x.error) { b.textContent = ""; return; } const g = x.basis, sg = (g >= 0 ? "+" : "") + g.toFixed(2); b.innerHTML = `Fut ${x.fut.toFixed(2)} · Spot ${x.spot.toFixed(2)} · gap <b>${sg}</b>`; b.title = (g >= 0 ? "Subtract " : "Add ") + Math.abs(g).toFixed(2) + " to futures levels for spot/Exness"; } catch { b.textContent = ""; }
+  }
   async function load(force) {
     if (S.loading) return; S.loading = true; const k = key(), box = el("c3Status");
     try {
       if (!S.data || force !== "quiet") box.textContent = "Loading " + S.sym + "…";
-      const d = await api(`/api/c3/candles?sym=${encodeURIComponent(S.sym)}&tf=${S.tf}${S.resume != null && S.replay.on ? "&around=" + Math.floor(S.resume) : ""}`);
+      const wantSpot = lsGet("c3.spot", false) && GOLDY.test(S.sym) && !S.replay.on && S.resume == null, d = await api(`/api/c3/candles?sym=${encodeURIComponent(S.sym)}&tf=${S.tf}${S.resume != null && S.replay.on ? "&around=" + Math.floor(S.resume) : ""}${wantSpot ? "&spot=1" : ""}`);
+      if (d.spotErr) hint("Spot feed not available (" + d.spotErr + "). Showing futures.");
       if (k !== key()) return;
       const changed = !S.cs.length || d.cs.length !== S.cs.length || (d.cs.length && S.cs.length && (d.cs[d.cs.length - 1][4] !== S.cs[S.cs.length - 1][4] || d.cs[d.cs.length - 1][0] !== S.cs[S.cs.length - 1][0]));
       S.data = d; S.name = d.name || S.sym; S.cs = d.cs; box.textContent = "";
@@ -479,14 +487,14 @@
       if (!S.chart || force !== "quiet") buildChart(); else if (changed && !S.replay.on) fillSeries();
       if (force !== "quiet" && !S.keepRange) { try { const n = S.cs.length; S.chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 120), to: n + 10 }); } catch {} }
       S.keepRange = false; header(); crossInfo(null); S.dirty = true; S.ready = true;
-    } catch (e) { box.textContent = (e && e.message) || "Could not load prices"; if (e && e.locked && window.showUnlock) window.showUnlock(); }
+    } catch (e) { if (k !== key()) return; box.textContent = (e && e.message) || "Could not load prices"; if (e && e.locked && window.showUnlock) window.showUnlock(); }
     finally { S.loading = false; }
   }
   function header() {
     const d = S.data; if (!d) return; el("c3Sym").textContent = S.name; el("c3BarSym").textContent = S.sym.replace(/=F$|-USD$|=X$|^\^/g, ""); el("c3BarTf").textContent = (TFS.find(t => t[0] === S.tf) || [0, S.tf])[1];
     const p = S.replay.on ? visibleCs()[S.replay.i][4] : d.price, pc = d.prevClose; let ch = "";
     if (p != null) { const dp = precisionOf(p); el("c3Price").textContent = p.toFixed(dp); if (pc && !S.replay.on) { const df = p - pc, pct = df / pc * 100; ch = (df >= 0 ? "+" : "") + df.toFixed(dp) + " (" + (pct >= 0 ? "+" : "") + pct.toFixed(2) + "%)"; el("c3Price").style.color = df >= 0 ? css("--buy") : css("--sell"); el("c3Chg").textContent = ch; el("c3Chg").style.color = el("c3Price").style.color; } else { el("c3Chg").textContent = S.replay.on ? "replay" : ""; el("c3Price").style.color = ""; } }
-    el("c3Price").style.color = el("c3Price").style.color; const star = el("c3Star"); const on = S.fav.some(f => f.sym === S.sym); star.textContent = on ? "★" : "☆"; star.classList.toggle("on", on);
+    basisUpdate(); el("c3Price").style.color = el("c3Price").style.color; const star = el("c3Star"); const on = S.fav.some(f => f.sym === S.sym); star.textContent = on ? "★" : "☆"; star.classList.toggle("on", on);
   }
   function setSym(sym, name) {
     if (sym === S.sym && S.cs.length) { closeSheet(); return; }
@@ -523,6 +531,9 @@
     el("c3CnBody").innerHTML = `<div class="c3sec">Presets</div><div class="c3grid">${Object.keys(CN_PRESETS).map(n => `<button type="button" class="c3chip" data-pre="${n}">${n}</button>`).join("")}</div>
       <div class="cnH"><span></span><span>Up &nbsp; Down</span></div>
       ${row("Body", "body", "bUp", B, "bDn", D)}${row("Borders", "border", "brUp", C.brUp || B, "brDn", C.brDn || D)}${row("Wick", "wick", "wUp", C.wUp || B, "wDn", C.wDn || D)}
+      <div class="c3sec">Gold and silver price source</div>
+      <div class="c3grid"><button type="button" class="c3chip${lsGet("c3.spot", false) ? "" : " on"}" data-spot="0">Futures (free, steady)</button><button type="button" class="c3chip${lsGet("c3.spot", false) ? " on" : ""}" data-spot="1">Spot (Twelve Data)</button></div>
+      <p class="note" style="margin:4px 0 8px">Spot matches your broker's gold price and refreshes about once a minute. It needs TWELVE_KEY on the server. Replay always uses the futures history.</p>
       <div class="c3sec">Chart</div>
       <div class="cnR"><label class="cnT"><input type="checkbox" data-tg="grid"${C.grid ? " checked" : ""}> Grid lines</label></div>
       <div class="cnR"><span class="cnT">Background</span><span><input type="color" data-col="bg" value="${hex(C.bg || css("--bg"))}"> <button type="button" class="c3chip" id="cnBgReset">Default</button></span></div>
@@ -669,7 +680,7 @@
     let cnT = 0; const cnApply = () => { cancelAnimationFrame(cnT); cnT = requestAnimationFrame(() => buildChart()); };
     el("c3CnBody").addEventListener("input", e => { const k = e.target.dataset.col; if (!k) return; const c = lsGet("c3.cndl", {}); c[k] = e.target.value; lsSet("c3.cndl", c); cnApply(); });
     el("c3CnBody").addEventListener("change", e => { const k = e.target.dataset.tg; if (!k) return; const c = lsGet("c3.cndl", {}); c[k] = e.target.checked; lsSet("c3.cndl", c); buildChart(); });
-    el("c3CnBody").addEventListener("click", e => { const t = e.target; if (t.dataset.pre) { const c = Object.assign({}, lsGet("c3.cndl", {})); for (const k of ["bUp", "bDn", "brUp", "brDn", "wUp", "wDn"]) delete c[k]; Object.assign(c, CN_PRESETS[t.dataset.pre]); lsSet("c3.cndl", c); buildChart(); renderCn(); } else if (t.id === "cnReset") { lsSet("c3.cndl", {}); buildChart(); renderCn(); } else if (t.id === "cnBgReset") { const c = lsGet("c3.cndl", {}); delete c.bg; lsSet("c3.cndl", c); buildChart(); renderCn(); } else if (t.id === "cnX") closeBs("c3Cn"); });
+    el("c3CnBody").addEventListener("click", e => { const t = e.target; if (t.dataset.spot != null) { lsSet("c3.spot", t.dataset.spot === "1"); basisAt = 0; S.cs = []; S.data = null; load(); renderCn(); } else if (t.dataset.pre) { const c = Object.assign({}, lsGet("c3.cndl", {})); for (const k of ["bUp", "bDn", "brUp", "brDn", "wUp", "wDn"]) delete c[k]; Object.assign(c, CN_PRESETS[t.dataset.pre]); lsSet("c3.cndl", c); buildChart(); renderCn(); } else if (t.id === "cnReset") { lsSet("c3.cndl", {}); buildChart(); renderCn(); } else if (t.id === "cnBgReset") { const c = lsGet("c3.cndl", {}); delete c.bg; lsSet("c3.cndl", c); buildChart(); renderCn(); } else if (t.id === "cnX") closeBs("c3Cn"); });
     el("c3IndBtn").onclick = () => { renderInds(); openBs("c3Ind"); };
     el("c3IndList").onclick = e => { const b = e.target.closest("[data-ct]"); if (!b) return; S.ct = b.dataset.ct; lsSet("c3.ct", S.ct); buildChart(); renderInds(); };
     el("c3IndList").onchange = e => { if (e.target.dataset.log) { S.log = e.target.checked; lsSet("c3.log", S.log); buildChart(); return; } const k = e.target.dataset.ind; if (!k) return; S.ind[k] = e.target.checked; lsSet("c3.ind", S.ind); buildChart(); };
