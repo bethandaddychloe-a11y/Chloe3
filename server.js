@@ -559,7 +559,7 @@ async function c3Trinity(b) {
     try { const raw = await c3Ask(id, memberPrompt, 800), j = trJson(raw); if (!j) throw new Error("The answer was not in the expected format"); return { id, name: nm, ok: true, ms: Date.now() - t1, bias: trBias(j.bias), conf: Math.max(0, Math.min(100, Math.round(trNum(j.confidence) || 0))), likely: trTxt(j.likely, 400), why: trTxt(j.why, 600), action: trTxt(j.action, 400), entry: trNum(j.entry), stop: trNum(j.stop), target: trNum(j.target), risks: trTxt(j.risks, 400) }; }
     catch (e) { return { id, name: nm, ok: false, ms: Date.now() - t1, error: String(e.message || e).slice(0, 140) }; }
   }));
-  const rules = b.rules && typeof b.rules === "object" ? { name: "Chloe rules", ok: true, rules: true, bias: trBias(b.rules.bias), conf: Math.max(0, Math.min(100, Math.round(trNum(b.rules.conf) || 0))), why: trTxt(b.rules.why, 500), entry: trNum(b.rules.entry), stop: trNum(b.rules.stop), target: trNum(b.rules.target) } : null;
+  const rules = null;
   const ok = members.filter(m => m.ok), voters = rules ? ok.concat([rules]) : ok;
   if (!voters.length) throw new Error(ids.length ? "None of your AIs answered. " + members.map(m => m.name + ": " + m.error).join(" | ") : "No AI is connected yet. Add a key in Settings, AI connectors.");
   const votes = { BUY: 0, SELL: 0, WAIT: 0 }; voters.forEach(m => { votes[m.bias]++; });
@@ -838,9 +838,37 @@ function c3Agg(cs, step) {      // groups candles into bigger ones, aligned to U
   }
   return out;
 }
-async function c3Candles(sym, tf) {
+/* older intraday history for replay: Yahoo only keeps ~7 days of 1m and ~60 days of 5m/15m, so deeper dates come from Twelve Data */
+const C3_DEEP = { "1m": ["1min", 60], "5m": ["5min", 300], "15m": ["15min", 900], "30m": ["30min", 1800] };
+function c3TdSym(y) {
+  const m = /^([A-Z]{3})([A-Z]{3})=X$/.exec(y); if (m) return m[1] + "/" + m[2];
+  if (y === "GC=F") return "XAU/USD"; if (y === "SI=F") return "XAG/USD";
+  const c = /^([A-Z]{2,6})-USD$/.exec(y); if (c) return c[1] + "/USD";
+  if (y === "^NDX" || y === "NQ=F") return "QQQ"; if (y === "^GSPC" || y === "ES=F") return "SPY"; if (y === "^DJI" || y === "YM=F") return "DIA";
+  if (/^[A-Z]{1,5}$/.test(y)) return y;
+  return null;
+}
+async function c3Deep(sym, tf, around) {
+  const td = c3TdSym(sym); if (!td) throw new Error("older " + tf + " history is not available for " + sym);
+  const [iv, step] = C3_DEEP[tf], size = 5000, now = Math.floor(Date.now() / 1000), end = Math.min(now, Math.floor(around + size * step * 0.4));
+  const key = "deep|" + sym + "|" + tf + "|" + Math.floor(end / (step * 500));
+  const hit = c3Cache.get(key); if (hit) return hit.v;
+  const f = new Date(end * 1000).toISOString().slice(0, 19).replace("T", " ");
+  const j = await getJson(`https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(td)}&interval=${iv}&outputsize=${size}&end_date=${encodeURIComponent(f)}&timezone=UTC&order=asc&apikey=${need("TWELVE_KEY")}`);
+  if (j.status === "error" || !Array.isArray(j.values) || !j.values.length) throw new Error(String(j.message || "no older " + tf + " candles").slice(0, 120));
+  const cs = j.values.map(r => [Math.floor(Date.parse(r.datetime.replace(" ", "T") + "Z") / 1000), +r.open, +r.high, +r.low, +r.close, +r.volume || 0]).filter(c => c.every(Number.isFinite)).sort((a, b) => a[0] - b[0]);
+  if (!cs.length) throw new Error("no older " + tf + " candles");
+  const v = { sym, tf, name: sym, type: "", exchange: "", currency: "", price: cs[cs.length - 1][4], prevClose: cs[0][4], tz: "UTC", gmtoffset: 0, deep: true, cs };
+  c3Cache.set(key, { at: Date.now(), v }); if (c3Cache.size > 200) c3Cache.delete(c3Cache.keys().next().value);
+  return v;
+}
+async function c3Candles(sym, tf, around) {
   const def = C3_TF[tf]; if (!def) throw new Error("Unknown timeframe");
   if (!/^[A-Za-z0-9.=^\-_]{1,20}$/.test(sym || "")) throw new Error("Unknown symbol");
+  let deepErr = "";
+  if (around && C3_DEEP[tf] && around < Date.now() / 1000 - ({ "1m": 6, "5m": 55, "15m": 55, "30m": 55 }[tf]) * 86400) {
+    try { return await c3Deep(sym, tf, +around); } catch (e) { deepErr = String((e && e.message) || e).slice(0, 140); }
+  }
   const key = sym + "|" + tf, hit = c3Cache.get(key);
   if (hit && Date.now() - hit.at < C3_TTL[tf] * 1000) return hit.v;
   const j = await getJson(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?interval=${def[0]}&range=${def[1]}&includePrePost=false`, C3_UA);
@@ -853,7 +881,7 @@ async function c3Candles(sym, tf) {
   const v = { sym, tf, name: m.longName || m.shortName || sym, type: m.instrumentType || "", exchange: m.fullExchangeName || m.exchangeName || "", currency: m.currency || "", price: m.regularMarketPrice, prevClose: m.chartPreviousClose, tz: m.exchangeTimezoneName || "UTC", gmtoffset: m.gmtoffset || 0, cs };
   c3Cache.set(key, { at: Date.now(), v });
   if (c3Cache.size > 200) c3Cache.delete(c3Cache.keys().next().value);
-  return v;
+  return deepErr ? Object.assign({}, v, { deepErr }) : v;
 }
 
 /* ---------- Chloe 3: Explore feed (free public sources: Google News RSS, Reddit and Bluesky where reachable) ---------- */
@@ -960,7 +988,7 @@ async function api(req, res, u) {
   }
   if (E.ACCESS_KEY && !same(req.headers["x-access"] || "", E.ACCESS_KEY)) return send(res, 401, { error: "locked" });
   if (p === "/api/ping") return send(res, 200, { ok: true });
-  if (p === "/api/c3/candles") return send(res, 200, await c3Candles(q.get("sym"), q.get("tf") || "1h"));
+  if (p === "/api/c3/candles") return send(res, 200, await c3Candles(q.get("sym"), q.get("tf") || "1h", +q.get("around") || 0));
   if (p === "/api/c3/explore") return send(res, 200, await c3Explore(q.get("topic")));
   if (p === "/api/c3/search") return send(res, 200, { results: await c3Search(q.get("q")) });
   if (p === "/api/c3/quotes") { const list = String(u.searchParams.get("syms") || "").split(",").slice(0, 30); const out = await Promise.all(list.map(c3Quote)); return send(res, 200, { quotes: out.filter(Boolean) }); }

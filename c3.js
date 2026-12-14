@@ -466,13 +466,13 @@
     if (S.loading) return; S.loading = true; const k = key(), box = el("c3Status");
     try {
       if (!S.data || force !== "quiet") box.textContent = "Loading " + S.sym + "…";
-      const d = await api(`/api/c3/candles?sym=${encodeURIComponent(S.sym)}&tf=${S.tf}`);
+      const d = await api(`/api/c3/candles?sym=${encodeURIComponent(S.sym)}&tf=${S.tf}${S.resume != null && S.replay.on ? "&around=" + Math.floor(S.resume) : ""}`);
       if (k !== key()) return;
       const changed = !S.cs.length || d.cs.length !== S.cs.length || (d.cs.length && S.cs.length && (d.cs[d.cs.length - 1][4] !== S.cs[S.cs.length - 1][4] || d.cs[d.cs.length - 1][0] !== S.cs[S.cs.length - 1][0]));
       S.data = d; S.name = d.name || S.sym; S.cs = d.cs; box.textContent = "";
       if (S.resume != null && S.replay.on) {
         const R = S.replay; let i = findIdx(S.cs, S.resume); S.resume = null;
-        let fell = false; if (i < 30) { fell = true; i = Math.min(30, S.cs.length - 1); hint("This timeframe has no older data, so replay starts at its first bars"); }
+        let fell = false; if (i < 30) { fell = true; i = Math.min(30, S.cs.length - 1); hint(d.deepErr ? "No " + S.tf + " candles that far back (" + d.deepErr + "). Replay starts at the earliest bars available." : "This timeframe has no older data, so replay starts at its first bars"); }
         R.i = i; el("c3Rs").min = 30; el("c3Rs").max = S.cs.length - 1; el("c3Rs").value = R.i; force = force === "quiet" ? undefined : force; S.keepRange = false;
         buildChart(); S.keepT = fell; replayRefresh(true); S.keepT = false; S.keepRange = false; header(); crossInfo(null); S.dirty = true; S.ready = true; return;
       }
@@ -565,6 +565,7 @@
   function hint(t) { const h = el("c3Hint"); if (!h) return; h.textContent = t; h.style.display = "block"; setTimeout(() => { h.style.display = ""; }, 2500); }
   function stopReplay(silent) {
     const R = S.replay; if (!R.on) return; if (R.trade && S.cs[R.i]) closeTrade(S.cs[R.i][4], "replay ended", true); R.on = false; R.playing = false; clearInterval(R.timer); R.trade = null; S.ephemeral = []; el("c3Replay").hidden = true;
+    if (S.data && S.data.deep) { S.cs = []; S.data = null; load(); return; }
     if (!silent) { fillSeries(); header(); crossInfo(null); }
   }
   function replayRefresh(rebuild) {
