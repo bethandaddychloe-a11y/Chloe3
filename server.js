@@ -866,7 +866,7 @@ async function c3Candles(sym, tf, around) {
   const def = C3_TF[tf]; if (!def) throw new Error("Unknown timeframe");
   if (!/^[A-Za-z0-9.=^\-_]{1,20}$/.test(sym || "")) throw new Error("Unknown symbol");
   let deepErr = "";
-  if (around && C3_DEEP[tf] && around < Date.now() / 1000 - ({ "1m": 6, "5m": 55, "15m": 55, "30m": 55 }[tf]) * 86400) {
+  if (around && C3_DEEP[tf] && around < Date.now() / 1000 - ({ "1m": 5, "5m": 45, "15m": 45, "30m": 45 }[tf]) * 86400) {
     try { return await c3Deep(sym, tf, +around); } catch (e) { deepErr = String((e && e.message) || e).slice(0, 140); }
   }
   const key = sym + "|" + tf, hit = c3Cache.get(key);

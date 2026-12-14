@@ -991,6 +991,7 @@
     const b = e.target.closest("#btWrap [data-s]"); if (b) { btStrat = b.dataset.s; drawBt(); return; }
     if (e.target.id === "btClr") { if (!armClear) { armClear = true; e.target.textContent = "Tap again to clear"; setTimeout(() => { armClear = false; const x = el("btClr"); if (x) x.textContent = "Clear backtest log"; }, 3000); return; } armClear = false; const ids = BT.d.rows.flatMap(r => r.shots || []); window.c3Shot.del(ids); BT.d.rows = []; BT.save(); drawBt(); }
   });
+  document.addEventListener("c3:btset", e => { const d = e.detail || {}; BT.d.rows = BT.d.rows.filter(x => !(x.strat === d.strat && x.sym === d.sym)); for (const r of d.rows || []) BT.d.rows.push(Object.assign({ id: Math.random().toString(36).slice(2, 9) }, r)); while (BT.d.rows.length > 2000) BT.d.rows.shift(); btStrat = d.strat; BT.save(); drawBt(); });
   window.c3BtShow = () => { drawBt(); BT.load(drawBt); };
 
   /* ----- paper account ----- */
@@ -1217,4 +1218,139 @@
     busy = false; el("aiGo").disabled = false;
   }
   const b = el("c3AiBtn"); if (b) { b.onclick = () => { el("c3AiSheet").hidden = false; }; el("aiX").onclick = () => { el("c3AiSheet").hidden = true; }; el("aiGo").onclick = go; el("c3AiSheet").addEventListener("click", e => { if (e.target.id === "c3AiSheet") e.target.hidden = true; }); }
+})();
+
+/* ---------- Trading Model engine: 4H bias, 1H liquidity, 15M setup (sweep, displacement, MSS, FVG), 5M execution. Rules follow the Trading Model Study Guide. ---------- */
+const MODEL_DEF = { swing: 2, atrN: 14, eqBand: 0.1, disp: 1.5, fvgMin: 0.25, within: 8, slBuf: 0.1, minRun: 2, maxTrades: 2, dayLoss: -2, lookDays: 5, cost: 0.05, usOnly: false };
+function modelRun(data, o) {
+  o = Object.assign({}, MODEL_DEF, o || {}); const stat = { sweeps: 0, noDisp: 0, noMss: 0, smallFvg: 0, no5m: 0, offHours: 0, dayLimit: 0, shortRun: 0, notFilled: 0, trades: 0, open: 0 };
+  const mk = (cs, sg) => { const n = cs.length, d = { n, t: new Array(n), o: new Array(n), h: new Array(n), l: new Array(n), c: new Array(n) }; for (let i = 0; i < n; i++) { const x = cs[i]; d.t[i] = x[0]; if (sg > 0) { d.o[i] = x[1]; d.h[i] = x[2]; d.l[i] = x[3]; d.c[i] = x[4]; } else { d.o[i] = -x[1]; d.h[i] = -x[3]; d.l[i] = -x[2]; d.c[i] = -x[4]; } } return d; };
+  const atrOf = d => { const a = new Array(d.n).fill(null); let s = 0; const tr = []; for (let i = 0; i < d.n; i++) { tr.push(i ? Math.max(d.h[i] - d.l[i], Math.abs(d.h[i] - d.c[i - 1]), Math.abs(d.l[i] - d.c[i - 1])) : d.h[i] - d.l[i]); s += tr[i]; if (i >= o.atrN) s -= tr[i - o.atrN]; if (i >= o.atrN - 1) a[i] = s / o.atrN; } return a; };
+  const swings = d => { const H = [], L = []; for (let j = 2; j < d.n - 2; j++) { if (d.h[j] > d.h[j - 1] && d.h[j] > d.h[j - 2] && d.h[j] > d.h[j + 1] && d.h[j] > d.h[j + 2]) H.push(j); if (d.l[j] < d.l[j - 1] && d.l[j] < d.l[j - 2] && d.l[j] < d.l[j + 1] && d.l[j] < d.l[j + 2]) L.push(j); } return { H, L }; };
+  const TF = { h4: data.h4, h1: data.h1, m15: data.m15, m5: data.m5 }; if (!TF.h4 || !TF.h1 || !TF.m15 || !TF.m5 || TF.m15.length < 60 || TF.m5.length < 100 || TF.h4.length < 20) return { rows: [], stat, err: "Not enough candles" };
+  const DS = {}; for (const sg of [1, -1]) { const D = { h4: mk(TF.h4, sg), h1: mk(TF.h1, sg), m15: mk(TF.m15, sg), m5: mk(TF.m5, sg) }; D.a1 = atrOf(D.h1); D.a15 = atrOf(D.m15); D.s4 = swings(D.h4); D.s1 = swings(D.h1); D.s15 = swings(D.m15); DS[sg] = D; }
+  const bsearch = (arr, t) => { let lo = 0, hi = arr.length - 1, r = -1; while (lo <= hi) { const m = (lo + hi) >> 1; if (arr[m] <= t) { r = m; lo = m + 1; } else hi = m - 1; } return r; };
+  // 4H bias state, per closed 4H candle. 1 = bullish, -1 = bearish, 0 = none (bias persists until a rule removes it)
+  const bias = new Array(DS[1].h4.n).fill(0); { let b = 0; const cond = (D, k) => { let lh = -1, ll = -1; for (const j of D.s4.H) { if (j <= k - 2) lh = j; else break; } for (const j of D.s4.L) { if (j <= k - 2) ll = j; else break; } if (lh < 0 || ll < 0) return null; let below = false; for (let q = ll + 1; q <= k; q++) if (D.h4.c[q] < D.h4.l[ll]) { below = true; break; } return { up: D.h4.c[k] > D.h4.h[lh] && !below, lost: D.h4.c[k] < D.h4.l[ll] }; };
+    for (let k = 0; k < bias.length; k++) { const u = cond(DS[1], k), v = cond(DS[-1], k); if (u && u.up) b = 1; else if (v && v.up) b = -1; else if ((b === 1 && u && u.lost) || (b === -1 && v && v.lost)) b = 0; bias[k] = b; } }
+  const rows = [], dayN = {}, dayR = {}, dk = t => Math.floor(t / 86400);
+  const inWin = (t) => { if (o.anyHour) return true; const m = (t % 86400) / 3600; const w2 = m >= 12.5 && m < 15.5, w1 = m >= 7 && m < 10; return o.usOnly ? w2 : (w1 || w2); };
+  // nearest unswept 1H level beyond price p (below p for D-direction lows, i.e. 'lows' in D terms) : type 'low' uses D.l, type 'high' uses D.h
+  function nearestLevel(D, now, p, kind) {
+    const m15 = D.m15, last15 = bsearch(m15.t, now - 900) , ls = [], i1 = bsearch(D.h1.t, now - 3600), a1 = D.a1[i1] || 0, tFrom = now - o.lookDays * 86400, day0 = dk(now) * 86400;
+    const val = kind === "low" ? m15.l : m15.h, sw = kind === "low" ? D.s1.L : D.s1.H, arr = kind === "low" ? D.h1.l : D.h1.h, better = kind === "low" ? (x => x < p) : (x => x > p);
+    const ext = (f, ta, tb) => { let r = null; for (let q = bsearch(m15.t, ta - 1) + 1; q <= last15 && m15.t[q] < tb; q++) { const v = val[q]; if (r === null || f(v, r)) r = v; } return r; }, lo = (v, r) => kind === "low" ? v < r : v > r;
+    const pd = ext(lo, day0 - 86400, day0); if (pd !== null) ls.push({ p: pd, ty: kind === "low" ? "previous day low" : "previous day high", ft: day0 });
+    if (now >= day0 + 7 * 3600) { const as = ext(lo, day0, day0 + 7 * 3600); if (as !== null) ls.push({ p: as, ty: kind === "low" ? "Asia low" : "Asia high", ft: day0 + 7 * 3600 }); }
+    const sj = []; for (const j of sw) { if (j > i1 - 2) break; if (D.h1.t[j] >= tFrom) sj.push(j); }
+    for (const j of sj) ls.push({ p: arr[j], ty: kind === "low" ? "1H swing low" : "1H swing high", ft: D.h1.t[j] + 3600 });
+    for (let x = 1; x < sj.length; x++) for (let y = Math.max(0, x - 6); y < x; y++) { if (Math.abs(arr[sj[x]] - arr[sj[y]]) <= o.eqBand * a1) { ls.push({ p: kind === "low" ? Math.min(arr[sj[x]], arr[sj[y]]) : Math.max(arr[sj[x]], arr[sj[y]]), ty: kind === "low" ? "equal lows" : "equal highs", ft: D.h1.t[sj[x]] + 3600 }); } }
+    ls.sort((a, b) => kind === "low" ? b.p - a.p : a.p - b.p);
+    for (const L of ls) { if (!better(L.p)) continue; let swept = false; for (let q = last15; q >= 0 && m15.t[q] >= L.ft; q--) { if (kind === "low" ? m15.l[q] < L.p : m15.h[q] > L.p) { swept = true; break; } } if (!swept) return L; }
+    return null;
+  }
+  const from = o.from || 0; let i = 40;
+  while (i < DS[1].m15.n - 20) {
+    const t15 = DS[1].m15.t[i], now = t15 + 900; if (t15 < from) { i++; continue; }
+    const k4 = bsearch(DS[1].h4.t, now - 14400), b = o.forceBias || (k4 >= 0 ? bias[k4] : 0); if (!b) { i++; continue; }
+    const sg = b, D = DS[sg], d = dk(now); if ((dayN[d] || 0) >= o.maxTrades || (dayR[d] || 0) <= o.dayLoss) { i++; continue; }
+    const m15 = D.m15, p = m15.c[i - 1], L = nearestLevel(D, t15, p, "low"); if (!L) { i++; continue; }
+    if (!(m15.l[i] < L.p && m15.c[i] > L.p)) { i++; continue; }
+    stat.sweeps++; const s = i, sweepLow = m15.l[i];
+    // displacement within 8 candles, then MSS, then FVG
+    let dI = -1, dead = false; for (let k = s + 1; k <= s + o.within && k < m15.n; k++) { if (m15.c[k] < sweepLow) { dead = true; break; } const a = D.a15[k - 1]; if (a && m15.c[k] > m15.o[k] && m15.c[k] - m15.o[k] >= o.disp * a) { dI = k; break; } }
+    if (dI < 0) { stat.noDisp++; i = s + 1; continue; }
+    let mI = -1; for (let k = dI; k <= dI + o.within && k < m15.n; k++) { if (m15.c[k] < sweepLow) break; let jh = -1; for (const j of D.s15.H) { if (j <= s) continue; if (j + 2 > k - 1) break; jh = j; } if (jh >= 0 && m15.c[k] > m15.h[jh]) { mI = k; break; } }
+    if (mI < 0) { stat.noMss++; i = dI + 1; continue; }
+    const cI = Math.max(mI, dI + 1); if (cI >= m15.n) break; const zl = m15.h[dI - 1], zh = m15.l[dI + 1], aD = D.a15[dI - 1] || D.a15[dI];
+    if (!(zh > zl) || zh - zl < o.fvgMin * aD) { stat.smallFvg++; i = cI + 1; continue; }
+    const Tc = m15.t[cI] + 900, sl = sweepLow - o.slBuf * (D.a15[cI] || aD);
+    // cancel time: first 15M close below the FVG after the setup completes
+    let cancelT = Infinity; for (let k = cI + 1; k < m15.n; k++) if (m15.c[k] < zl) { cancelT = m15.t[k] + 900; break; }
+    const m5 = D.m5; let q = bsearch(m5.t, Tc - 300) + 1, ent = null, qI = -1; const waitEnd = Tc + o.within * 900;
+    for (; q < m5.n && m5.t[q] + 300 <= Math.min(waitEnd, cancelT); q++) { if (q < 2) continue; const lo5 = m5.h[q - 2], hi5 = m5.l[q]; if (hi5 > lo5 && lo5 >= zl && hi5 <= zh && m5.t[q - 2] >= Tc - 300) { ent = (lo5 + hi5) / 2; qI = q; break; } }
+    if (ent === null) { stat.no5m++; i = cI + 1; continue; }
+    const Te = m5.t[qI] + 300, R = ent - sl; if (!(R > 0)) { i = cI + 1; continue; }
+    if (!inWin(Te)) { stat.offHours++; i = cI + 1; continue; }
+    if ((dayN[dk(Te)] || 0) >= o.maxTrades || (dayR[dk(Te)] || 0) <= o.dayLoss) { stat.dayLimit++; i = cI + 1; continue; }
+    const tp1 = ent + R, T2 = nearestLevel(D, Te, ent, "high"); if (!T2 || T2.p - ent < o.minRun * R) { stat.shortRun++; i = cI + 1; continue; }
+    const tp2 = T2.p, r2 = (tp2 - ent) / R;
+    // wait for fill
+    let fI = -1; for (let z = qI + 1; z < m5.n; z++) { const tz = m5.t[z]; if (tz >= cancelT || tz >= Te + o.within * 900) break; if (m5.h[z] >= tp1 && m5.l[z] > ent) break; if (m5.l[z] <= ent) { fI = z; break; } }
+    if (fI < 0) { stat.notFilled++; i = cI + 1; continue; }
+    // manage: conservative (stop first when stop and target share a candle)
+    let res = null, stage = 1, endI = -1;
+    if (m5.l[fI] <= sl) { res = -1; endI = fI; }
+    else for (let z = fI + 1; z < m5.n; z++) { if (stage === 1) { if (m5.l[z] <= sl) { res = -1; endI = z; break; } if (m5.h[z] >= tp1) { stage = 2; if (m5.l[z] <= ent) { res = 0.5; endI = z; break; } if (m5.h[z] >= tp2) { res = 0.5 + 0.5 * r2; endI = z; break; } } } else { if (m5.l[z] <= ent) { res = 0.5; endI = z; break; } if (m5.h[z] >= tp2) { res = 0.5 + 0.5 * r2; endI = z; break; } } }
+    if (res === null) { stat.open++; break; }
+    const df = dk(m5.t[fI]), dc = dk(m5.t[endI]); dayN[df] = (dayN[df] || 0) + 1; dayR[dc] = (dayR[dc] || 0) + res - o.cost;
+    const fl = x => sg > 0 ? x : x.replace(/low/g, "§").replace(/high/g, "low").replace(/§/g, "high"), px = v => +(sg * v).toPrecision(8), outc = res === -1 ? "stopped out" : res === 0.5 ? "TP1 then breakeven" : "TP1 then TP2";
+    rows.push({ dir: sg > 0 ? "buy" : "sell", e: px(ent), sl: px(sl), tp: px(tp2), tp1: px(tp1), r: Math.round((res - o.cost) * 100) / 100, gross: Math.round(res * 100) / 100, why: `${outc}. Swept ${fl(L.ty)}; runner target ${fl(T2.ty)}`, level: fl(L.ty), openT: m5.t[fI], closeT: m5.t[endI], bias: sg > 0 ? "bullish" : "bearish" });
+    stat.trades++; const nt = m5.t[endI] + 300; i = Math.max(cI + 1, bsearch(m15.t, nt) + 1);
+  }
+  return { rows, stat };
+}
+
+/* ---------- Trading Model auto-backtest (Log tab, Backtests) ---------- */
+(function () {
+  "use strict";
+  const el = id => document.getElementById(id), esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const MODEL = "Trading Model (4H, 1H, 15M, 5M)", wait = ms => new Promise(r => setTimeout(r, ms));
+  let days = 60, cost = 0.05, busy = false, last = null, msg = "";
+  const fd = t => new Date(t * 1000).toISOString().slice(0, 10);
+  function draw() {
+    const box = el("mbBox"); if (!box) return; const c = window.c3, sym = c ? c.sym() : "", nm = c && c.state.name ? c.state.name : sym;
+    box.innerHTML = `<div class="trv" style="border-left:4px solid var(--accent);margin-bottom:12px"><b style="font-size:16px">Auto-backtest your Trading Model</b>
+      <p class="note" style="margin:6px 0">Runs your exact rules from the Study Guide (4H bias, 1H liquidity, 15M sweep + displacement + MSS + FVG, 5M limit entry at the 50% of the FVG, stop, 1R and 2R targets) over past candles of the symbol on your Chart tab, and logs every trade below.</p>
+      <div class="note">Symbol: <b>${esc(nm)}</b> <span style="opacity:.7">(change it on the Chart tab)</span></div>
+      <div class="c3grid" style="margin:8px 0">${[30, 60, 120, 180].map(d => `<button type="button" class="c3chip${days === d ? " on" : ""}" data-mbd="${d}">${d} days</button>`).join("")}</div>
+      <label class="aiOpt" style="align-items:center">Cost per trade (R) <input class="inp" id="mbCost" type="number" min="0" max="1" step="0.01" value="${cost}" style="width:80px"></label>
+      <div style="display:flex;gap:8px"><button type="button" class="btn" id="mbGo" style="flex:1"${busy ? " disabled" : ""}>${busy ? "Running…" : "Run model backtest"}</button></div>
+      <div id="mbOut" style="margin-top:10px">${msg}</div>
+      <details style="margin-top:8px"><summary class="note" style="cursor:pointer">What it assumes (read this)</summary><div class="note" style="line-height:1.5">
+        • Fresh 5M and 15M history is free for about 60 days. Beyond that it comes from Twelve Data in chunks, about 17 days of 5M per request, and the free plan allows 8 requests a minute, so 120 and 180 days take a minute or two.<br>
+        • High-impact news filter is NOT applied (no historical news feed). Everything else in your filters is: 07:00–10:00 and 12:30–15:30 UTC (US session only for Nasdaq and stocks), max 2 trades a day, stop for the day at −2R.<br>
+        • ATR(14) is the average of the 14 candles before the one being tested. Equal levels and the 1H swing lows or highs look back 5 days. MSS may print up to 8 candles after the displacement. The 5M FVG must form after the 15M setup completes and an order not filled within 8 candles is cancelled.<br>
+        • If the stop and a target are inside one 5M candle, the stop is counted first. Cost is taken off each trade in R.<br>
+        • Your guide asks for 100 or more trades per market. This model is strict, so expect far fewer here; the verdict below says honestly when there are too few.</div></details></div>`;
+  }
+  function out(h) { msg = h; const o = el("mbOut"); if (o) o.innerHTML = h; }
+  async function load(sym, tf, from, say) {
+    const api = window.api, base = await api(`/api/c3/candles?sym=${encodeURIComponent(sym)}&tf=${tf}`); let cs = base.cs.slice(), note = "";
+    if (tf === "5m" || tf === "15m") {
+      const step = tf === "5m" ? 300 : 900, span = 5000 * step; let cover = cs.length ? cs[0][0] : 0, n = 0;
+      while (cover > from && n < 9) {
+        n++; say(`Fetching older ${tf} candles (${n})… back to ${fd(cover)}`); if (n > 1) await wait(9000);
+        let d; try { d = await api(`/api/c3/candles?sym=${encodeURIComponent(sym)}&tf=${tf}&around=${Math.floor(cover - span * 0.35)}`); } catch (e) { note = "older " + tf + " candles stopped: " + (e.message || e); break; }
+        if (!d.deep) { note = "older " + tf + " candles not available (" + (d.deepErr || "that period is still inside the free source or has no extra data") + ")"; break; }
+        const have = new Set(cs.map(x => x[0])); let add = 0; for (const x of d.cs) if (!have.has(x[0])) { cs.push(x); add++; } cs.sort((a, b) => a[0] - b[0]);
+        if (cs[0][0] >= cover) { note = "no older " + tf + " candles exist before " + fd(cover); break; } cover = cs[0][0];
+      }
+    }
+    return { cs, note };
+  }
+  async function go() {
+    if (busy) return; const c = window.c3; if (!c) return; const sym = c.sym(), now = Math.floor(Date.now() / 1000); cost = Math.max(0, Math.min(1, +el("mbCost").value || 0)); busy = true; draw();
+    try {
+      const from = now - days * 86400, say = t => out(`<p class="note">${esc(t)}</p>`), notes = [];
+      say("Loading 4H and 1H…"); const h4 = await load(sym, "4h", from, say), h1 = await load(sym, "1h", from, say);
+      const m15 = await load(sym, "15m", from, say); if (m15.note) notes.push(m15.note); const m5 = await load(sym, "5m", from, say); if (m5.note) notes.push(m5.note);
+      say("Running your rules…"); await wait(30);
+      const cov = Math.max(m5.cs.length ? m5.cs[0][0] : now, m15.cs.length ? m15.cs[0][0] : now), start = Math.max(from, cov + 86400), us = /^(\^NDX|NQ=F|QQQ|\^GSPC|ES=F|SPY|[A-Z]{1,5})$/.test(sym);
+      const R = modelRun({ h4: h4.cs, h1: h1.cs, m15: m15.cs, m5: m5.cs }, { from: start, cost, usOnly: us });
+      if (R.err) throw new Error(R.err);
+      const nm = c.state.name || sym, rows = R.rows.map(x => ({ sym, name: nm, tf: "5m", strat: MODEL, dir: x.dir, e: x.e, sl: x.sl, tp: x.tp, r: x.r, why: x.why, openT: x.openT, closeT: x.closeT, at: Date.now(), shots: [] }));
+      document.dispatchEvent(new CustomEvent("c3:btset", { detail: { strat: MODEL, sym, rows } }));
+      last = { R, start, notes, n: rows.length, sym: nm, us };
+      const st = R.stat, tot = rows.reduce((a, r) => a + r.r, 0), w = rows.filter(r => r.r > 0).length;
+      out(`<div class="aiRow"><b>Tested</b>${esc(nm)}, ${fd(start)} to ${fd(now)} (${Math.round((now - start) / 86400)} days of 5M and 15M)${us ? ", US session only" : ""}</div>
+        <div class="aiRow"><b>Trades</b>${rows.length}${rows.length ? ` · won ${w} (${Math.round(w / rows.length * 100)}%) · total ${(tot >= 0 ? "+" : "") + tot.toFixed(1)}R · average ${(tot / rows.length >= 0 ? "+" : "") + (tot / rows.length).toFixed(2)}R` : " · none passed every rule in this period"}</div>
+        <div class="aiRow"><b>Where setups died</b>${st.sweeps} sweeps of a 1H level → ${st.noDisp} no displacement in 8 candles, ${st.noMss} no MSS, ${st.smallFvg} FVG too small, ${st.no5m} no 5M FVG inside it, ${st.offHours} outside session hours, ${st.dayLimit} daily limit, ${st.shortRun} runner under 2R, ${st.notFilled} order never filled → ${st.trades} trades</div>
+        ${notes.length ? `<div class="aiRow note"><b>Note</b>${esc(notes.join("; "))}. The test covers only the period above.</div>` : ""}
+        <p class="note">Every trade is in the list below, with win rate, expectancy, the range of likely results and a verdict. Pick the "${esc(MODEL)}" tab to see only these.</p>`);
+    } catch (e) { out(`<p class="status err">${esc(e && e.message || e)}</p>`); }
+    busy = false; const g = el("mbGo"); if (g) { g.disabled = false; g.textContent = "Run model backtest"; }
+  }
+  document.addEventListener("click", e => { const d = e.target.closest("[data-mbd]"); if (d) { days = +d.dataset.mbd; document.querySelectorAll("[data-mbd]").forEach(x => x.classList.toggle("on", x === d)); return; } if (e.target.id === "mbGo") go(); });
+  window.c3ModelShow = () => { if (!busy) draw(); };
 })();

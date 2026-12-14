@@ -476,6 +476,7 @@ body.c3max .tabs,body.c3max #c3Bar,body.c3max #c3Replay{display:none!important}b
       <div id="logList" style="display:flex;flex-direction:column;gap:10px"></div>
       </div>
       <div id="statsWrap" hidden></div>
+      <div id="mbBox" hidden></div>
       <div id="btWrap" hidden></div>
       <div id="ppWrap" hidden></div>
     </section>
@@ -1502,7 +1503,7 @@ function renderStats() {
     <p class="foot">These are signal results, not your account's returns. A win counts +1.5R and a loss -1R, measured from the plan's entry. Spread, slippage, commission and your real lot size are not included, so real results will be a little lower. Faded rows have fewer than 10 trades, so treat them as noise.</p>`;
 }
 $("#statsWrap").addEventListener("click", e => { const b = e.target.closest("#stPer button, #stPair button"); if (!b) return; if (b.parentElement.id === "stPer") { stPer = b.dataset.k; store.set("c2.stPer", stPer); } else stPair = b.dataset.k; renderStats(); });
-$("#logTabs").onclick = e => { const b = e.target.closest("button"); if (!b) return; logTab = b.dataset.t; $("#logTabs").querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", String(x === b))); $("#logTradesWrap").hidden = logTab !== "trades"; $("#statsWrap").hidden = logTab !== "stats"; $("#btWrap").hidden = logTab !== "bt"; $("#ppWrap").hidden = logTab !== "pp"; if (logTab === "stats") renderStats(); if (logTab === "bt" && window.c3BtShow) window.c3BtShow(); if (logTab === "pp" && window.c3PaperShow) window.c3PaperShow(); };
+$("#logTabs").onclick = e => { const b = e.target.closest("button"); if (!b) return; logTab = b.dataset.t; $("#logTabs").querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", String(x === b))); $("#logTradesWrap").hidden = logTab !== "trades"; $("#statsWrap").hidden = logTab !== "stats"; $("#btWrap").hidden = logTab !== "bt"; $("#mbBox").hidden = logTab !== "bt"; if (logTab === "bt" && window.c3ModelShow) window.c3ModelShow(); $("#ppWrap").hidden = logTab !== "pp"; if (logTab === "stats") renderStats(); if (logTab === "bt" && window.c3BtShow) window.c3BtShow(); if (logTab === "pp" && window.c3PaperShow) window.c3PaperShow(); };
 
 /* ---------- trade tracker ---------- */
 const track = {}; let tracking = false;
